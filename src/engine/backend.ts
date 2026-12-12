@@ -7,7 +7,11 @@ import type { AgentId, MeetingState, WorldState } from '../types'
  * entra no lugar, sem mudar as telas.
  */
 export interface AgentBackend {
+  /** 'demo' = simulador; 'live' = Supabase com dados reais. */
+  readonly mode: 'demo' | 'live'
   getState(): WorldState
+  /** Avança animações (andar dos personagens). Chamado a cada quadro. */
+  step(dtMs: number): void
   subscribe(fn: () => void): () => void
   sendMessage(agent: AgentId, text: string): void
   approve(approvalId: number): void

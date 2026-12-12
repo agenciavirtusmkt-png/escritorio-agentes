@@ -15,6 +15,7 @@ const plural = (v: number, one: string, many: string) => `${v} ${v === 1 ? one :
 interface Pending { at: number; run: () => void }
 
 export class Simulator implements AgentBackend {
+  readonly mode = 'demo' as const
   private s: WorldState
   private listeners = new Set<() => void>()
   private pending: Pending[] = []

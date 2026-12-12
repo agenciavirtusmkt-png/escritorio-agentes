@@ -2,30 +2,54 @@ import { useSyncExternalStore } from 'react'
 import type { AgentBackend } from './backend'
 import { Simulator } from './simulator'
 
-// Fase 1: o "backend" é o simulador rodando no navegador.
-// Fase 2: troque por um backend com Supabase + IA real, com a mesma interface.
-const sim = new Simulator()
-export const backend: AgentBackend = sim
+// O backend ativo: o simulador (demonstração) ou o Supabase (dados reais).
+let current: AgentBackend = new Simulator()
+let unsub = current.subscribe(onChange)
+
+/** Troca o backend (ex.: depois do login). As telas passam a mostrar o novo na hora. */
+export function setBackend(b: AgentBackend) {
+  unsub()
+  current = b
+  unsub = current.subscribe(onChange)
+  bumpSlow()
+}
+
+/** Atalho estável para as telas chamarem ações sem saber qual backend está ativo. */
+export const backend: AgentBackend = {
+  get mode() { return current.mode },
+  getState: () => current.getState(),
+  step: (dt) => current.step(dt),
+  subscribe: (fn) => current.subscribe(fn),
+  sendMessage: (a, t) => current.sendMessage(a, t),
+  approve: (id) => current.approve(id),
+  requestChange: (id) => current.requestChange(id),
+  startMeeting: (k) => current.startMeeting(k),
+  sayInMeeting: (t) => current.sayInMeeting(t),
+  endMeeting: () => current.endMeeting(),
+  setSpeed: (s) => current.setSpeed(s),
+  togglePause: () => current.togglePause(),
+}
 
 let frame = 0
 let last = performance.now()
+let stepping = false
+let slowVersion = 0
 const everyFrame = new Set<() => void>()
 const slow = new Set<() => void>()
-let slowVersion = 0
 
-// Ações do usuário (aprovar, mandar mensagem) atualizam a interface na hora.
-sim.subscribe(() => { if (!stepping) { slowVersion++; slow.forEach((f) => f()) } })
-let stepping = false
+function bumpSlow() { slowVersion++; slow.forEach((f) => f()) }
+// Ações do usuário e eventos em tempo real atualizam a interface na hora.
+function onChange() { if (!stepping) bumpSlow() }
 
 function loop(t: number) {
   const dt = Math.min(100, t - last)
   last = t
   stepping = true
-  sim.step(dt)
+  current.step(dt)
   stepping = false
   frame++
   everyFrame.forEach((f) => f())
-  if (frame % 6 === 0) { slowVersion++; slow.forEach((f) => f()) }
+  if (frame % 6 === 0) bumpSlow()
   requestAnimationFrame(loop)
 }
 requestAnimationFrame(loop)
@@ -41,11 +65,11 @@ const subFast = subscribe(everyFrame)
 /** Para painéis e listas: atualiza cerca de 10 vezes por segundo. */
 export function useWorld() {
   useSyncExternalStore(subSlow, () => slowVersion)
-  return backend.getState()
+  return current.getState()
 }
 
 /** Para o mapa: atualiza a cada quadro, para os personagens andarem suave. */
 export function useWorldFrame() {
   useSyncExternalStore(subFast, () => frame)
-  return backend.getState()
+  return current.getState()
 }

@@ -71,7 +71,7 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         <div>
           <div className="px label">Transcrição ao vivo</div>
           <div className="transcript" ref={list}>
-            {m.lines.length === 0 && <div className="hint">A equipe está chegando na sala…</div>}
+            {m.lines.length === 0 && <div className="hint">{backend.mode === 'live' ? 'Reunião aberta. Os agentes passam a falar sozinhos quando a IA for ligada; por enquanto, suas falas ficam registradas.' : 'A equipe está chegando na sala…'}</div>}
             {m.lines.map((l, i) => (
               <div key={i}><b style={{ color: l.who === 'voce' ? '#7cc4ff' : AGENT_BY_ID[l.who].color }}>{l.who === 'voce' ? 'Você' : AGENT_BY_ID[l.who].name}:</b> {l.text}</div>
             ))}

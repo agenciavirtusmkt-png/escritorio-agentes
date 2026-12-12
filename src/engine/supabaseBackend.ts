@@ -1,0 +1,265 @@
+import type { RealtimeChannel } from '@supabase/supabase-js'
+import { AGENTS, AGENT_BY_ID } from '../data/agents'
+import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
+import type { AgentId, AgentRuntime, Approval, EventKind, MeetingState, Spot, Status, WorldState } from '../types'
+import type { AgentBackend } from './backend'
+import { supabase } from './supabaseClient'
+
+const WALK_SPEED = 48
+const ORDER: AgentId[] = AGENTS.map((a) => a.id)
+const isAgent = (x: unknown): x is AgentId => typeof x === 'string' && (ORDER as string[]).includes(x)
+
+// Formato das linhas do banco
+interface AgentRow { id: string; status: Status; now: string; tokens: number; calls: number; cost_usd: number | string }
+interface EventRow { id: number; agent_id: string | null; kind: EventKind | 'error'; text: string; created_at: string }
+interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; title: string; body: string; status: string; created_at: string }
+interface MessageRow { id: number; agent_id: string; sender: 'voce' | 'agent'; text: string; created_at: string }
+interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null }
+interface LineRow { id: number; meeting_id: number; speaker: string; text: string; created_at: string }
+
+// Etapas do funil: um lead que chegou numa etapa conta também nas anteriores.
+const STAGE_ORDER = ['prospected', 'contacted', 'replied', 'meeting', 'proposal', 'sold'] as const
+const STAGE_RANK: Record<string, number> = { prospected: 0, qualified: 0, discarded: 0, contacted: 1, replied: 2, meeting: 3, proposal: 4, sold: 5, delivered: 5, lost: 4 }
+
+/** Backend real: lê e escreve no Supabase e recebe mudanças em tempo real. */
+export class SupabaseBackend implements AgentBackend {
+  readonly mode = 'live' as const
+  private s: WorldState
+  private listeners = new Set<() => void>()
+  private channel: RealtimeChannel | null = null
+  private meetingId: number | null = null
+  private toastSeq = 1
+
+  constructor() {
+    const agents = {} as Record<AgentId, AgentRuntime>
+    for (const d of AGENTS) {
+      agents[d.id] = { id: d.id, status: 'idle', now: 'Carregando…', pos: { x: d.home.x, y: d.home.y }, room: d.home.room, path: [], bubble: '', bubbleUntil: 0, tokens: 0, calls: 0, cost: 0, busyUntil: 0, task: null }
+    }
+    this.s = {
+      time: Date.now(), speed: 1, paused: false, agents, events: [], approvals: [],
+      chats: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['chats'],
+      funnel: { prospected: 0, contacted: 0, replied: 0, meetings: 0, proposals: 0, sales: 0 },
+      leadQueue: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['leadQueue'],
+      meeting: null, toasts: [],
+    }
+  }
+
+  /** Carrega tudo e liga o tempo real. Devolve false se a conta não for a dona do escritório. */
+  async start(): Promise<boolean> {
+    const [ag, ev, ap, ms, ld, mt] = await Promise.all([
+      supabase.from('agents').select('id,status,now,tokens,calls,cost_usd'),
+      supabase.from('events').select('id,agent_id,kind,text,created_at').order('created_at', { ascending: false }).limit(200),
+      supabase.from('approvals').select('id,agent_id,kind,title,body,status,created_at').eq('status', 'pending').order('created_at'),
+      supabase.from('messages').select('id,agent_id,sender,text,created_at').order('created_at').limit(500),
+      supabase.from('leads').select('stage'),
+      supabase.from('meetings').select('id,kind,started_at,ended_at').is('ended_at', null).order('started_at', { ascending: false }).limit(1),
+    ])
+    if (ag.error) throw ag.error
+    if (!ag.data || ag.data.length === 0) return false
+    for (const r of ag.data as AgentRow[]) this.applyAgent(r, true)
+    this.s.events = ((ev.data ?? []) as EventRow[]).map((r) => this.toEvent(r))
+    this.s.approvals = ((ap.data ?? []) as ApprovalRow[]).map((r) => this.toApproval(r))
+    for (const r of (ms.data ?? []) as MessageRow[]) this.pushMessage(r)
+    this.computeFunnel(((ld.data ?? []) as { stage: string }[]).map((x) => x.stage))
+    const open = (mt.data ?? [])[0] as MeetingRow | undefined
+    if (open) await this.loadMeeting(open)
+
+    this.channel = supabase.channel('escritorio')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, (p) => { if (p.new && 'id' in p.new) this.applyAgent(p.new as AgentRow, false); this.notify() })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, (p) => { this.onEvent(p.new as EventRow) })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'approvals' }, (p) => { this.onApproval(p.new as ApprovalRow) })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => { this.pushMessage(p.new as MessageRow); this.notify() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'leads' }, () => { void this.refreshFunnel() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, (p) => { void this.onMeeting(p.new as MeetingRow) })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_lines' }, (p) => { this.onLine(p.new as LineRow) })
+      .subscribe()
+    this.notify()
+    return true
+  }
+
+  stop() { if (this.channel) void supabase.removeChannel(this.channel) }
+
+  // ---------- AgentBackend ----------
+  getState() { return this.s }
+  subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
+  private notify() { this.listeners.forEach((f) => f()) }
+  setSpeed() {}
+  togglePause() {}
+
+  step(dtMs: number) {
+    this.s.time = Date.now()
+    for (const id of ORDER) {
+      const a = this.s.agents[id]
+      let budget = (WALK_SPEED * dtMs) / 1000
+      while (budget > 0 && a.path.length) {
+        const t = a.path[0]
+        const dx = t.x - a.pos.x, dy = t.y - a.pos.y, dist = Math.hypot(dx, dy)
+        if (dist <= budget) { a.pos = { x: t.x, y: t.y }; a.room = t.room; a.path.shift(); budget -= dist }
+        else { a.pos = { x: a.pos.x + (dx / dist) * budget, y: a.pos.y + (dy / dist) * budget }; budget = 0 }
+      }
+      if (a.bubble && a.bubbleUntil < this.s.time) a.bubble = ''
+    }
+  }
+
+  sendMessage(agent: AgentId, text: string) {
+    const t = text.trim()
+    if (!t) return
+    void (async () => {
+      const r = await supabase.from('messages').insert({ agent_id: agent, sender: 'voce', text: t })
+      if (r.error) return this.fail('Não consegui enviar a mensagem', r.error.message)
+      await supabase.from('tasks').insert({ agent_id: agent, kind: 'instruction', input: { text: t } })
+    })()
+  }
+
+  approve(id: number) { this.resolve(id, 'approved') }
+  requestChange(id: number) { this.resolve(id, 'change_requested') }
+
+  private resolve(id: number, status: 'approved' | 'change_requested') {
+    this.s.approvals = this.s.approvals.filter((a) => a.id !== id)
+    this.notify()
+    void supabase.from('approvals').update({ status, resolved_at: new Date().toISOString() }).eq('id', id).then((r) => {
+      if (r.error) this.fail('Não consegui registrar sua resposta', r.error.message)
+    })
+  }
+
+  startMeeting(kind: MeetingState['kind']) {
+    if (this.s.meeting) return
+    this.s.meeting = { kind, startedAt: Date.now(), lines: [], speaking: null, decisions: [] }
+    this.sendEveryoneToMeeting()
+    this.notify()
+    void supabase.from('meetings').insert({ kind }).select('id').single().then((r) => {
+      if (r.error) return this.fail('Não consegui abrir a reunião', r.error.message)
+      this.meetingId = (r.data as { id: number }).id
+    })
+  }
+
+  sayInMeeting(text: string) {
+    const t = text.trim()
+    if (!t || !this.meetingId) return
+    void supabase.from('meeting_lines').insert({ meeting_id: this.meetingId, speaker: 'voce', text: t })
+  }
+
+  endMeeting() {
+    const id = this.meetingId
+    this.s.meeting = null
+    this.meetingId = null
+    for (const a of Object.values(this.s.agents)) this.placeFor(a)
+    this.notify()
+    if (id) void supabase.from('meetings').update({ ended_at: new Date().toISOString() }).eq('id', id)
+  }
+
+  // ---------- Tempo real ----------
+  private applyAgent(r: AgentRow, initial: boolean) {
+    if (!isAgent(r.id)) return
+    const a = this.s.agents[r.id]
+    const changed = a.status !== r.status
+    a.status = r.status; a.now = r.now || 'Sem tarefa no momento'
+    a.tokens = Number(r.tokens) || 0; a.calls = r.calls || 0; a.cost = Number(r.cost_usd) || 0
+    if (initial) { const spot = this.spotFor(a); a.pos = { x: spot.x, y: spot.y }; a.room = spot.room; a.path = [] }
+    else if (changed && !this.s.meeting) this.placeFor(a)
+  }
+
+  private onEvent(r: EventRow) {
+    const e = this.toEvent(r)
+    this.s.events.unshift(e)
+    if (this.s.events.length > 300) this.s.events.length = 300
+    if (isAgent(e.agent) && e.kind !== 'idle') { const a = this.s.agents[e.agent]; a.bubble = e.text.length > 40 ? e.text.slice(0, 38) + '…' : e.text; a.bubbleUntil = Date.now() + 3500 }
+    this.notify()
+  }
+
+  private onApproval(r: ApprovalRow) {
+    if (!r || !r.id) return
+    this.s.approvals = this.s.approvals.filter((a) => a.id !== r.id)
+    if (r.status === 'pending') {
+      const ap = this.toApproval(r)
+      this.s.approvals.push(ap)
+      if (isAgent(r.agent_id)) this.toast(r.agent_id, `${AGENT_BY_ID[r.agent_id].name} precisa de você: ${r.title}`)
+    }
+    this.notify()
+  }
+
+  private async onMeeting(r: MeetingRow) {
+    if (!r) return
+    if (r.ended_at) { if (this.meetingId === r.id || this.s.meeting) { this.s.meeting = null; this.meetingId = null; for (const a of Object.values(this.s.agents)) this.placeFor(a) } }
+    else if (!this.meetingId) await this.loadMeeting(r)
+    this.notify()
+  }
+
+  private onLine(r: LineRow) {
+    if (!this.s.meeting || r.meeting_id !== this.meetingId) return
+    const who = r.speaker === 'voce' ? 'voce' : isAgent(r.speaker) ? r.speaker : null
+    if (!who) return
+    this.s.meeting.lines.push({ who, text: r.text })
+    this.s.meeting.speaking = who === 'voce' ? null : who
+    this.notify()
+  }
+
+  private async loadMeeting(m: MeetingRow) {
+    this.meetingId = m.id
+    this.s.meeting = { kind: m.kind, startedAt: Date.parse(m.started_at), lines: [], speaking: null, decisions: [] }
+    const r = await supabase.from('meeting_lines').select('speaker,text').eq('meeting_id', m.id).order('created_at')
+    for (const l of (r.data ?? []) as { speaker: string; text: string }[]) {
+      const who = l.speaker === 'voce' ? 'voce' : isAgent(l.speaker) ? l.speaker : null
+      if (who) this.s.meeting.lines.push({ who, text: l.text })
+    }
+    this.sendEveryoneToMeeting()
+  }
+
+  private async refreshFunnel() {
+    const r = await supabase.from('leads').select('stage')
+    if (!r.error) { this.computeFunnel(((r.data ?? []) as { stage: string }[]).map((x) => x.stage)); this.notify() }
+  }
+
+  private computeFunnel(stages: string[]) {
+    const counts = [0, 0, 0, 0, 0, 0]
+    for (const st of stages) { const rank = STAGE_RANK[st] ?? 0; for (let i = 0; i <= rank && i < STAGE_ORDER.length; i++) counts[i]++ }
+    const [prospected, contacted, replied, meetings, proposals, sales] = counts
+    this.s.funnel = { prospected, contacted, replied, meetings, proposals, sales }
+  }
+
+  // ---------- Onde cada personagem fica ----------
+  private spotFor(a: AgentRuntime): Spot {
+    const i = ORDER.indexOf(a.id)
+    if (this.s.meeting) return MEETING_SEATS[i]
+    if (a.status === 'working') return AGENT_BY_ID[a.id].home
+    if (a.status === 'waiting') {
+      const waiting = ORDER.filter((id) => this.s.agents[id].status === 'waiting')
+      return RECEPTION_SPOTS[Math.max(0, waiting.indexOf(a.id)) % RECEPTION_SPOTS.length]
+    }
+    if (a.status === 'meeting') return MEETING_SEATS[i]
+    return LOUNGE_SPOTS[i % LOUNGE_SPOTS.length]
+  }
+
+  private placeFor(a: AgentRuntime) { a.path = planPath(a.pos, a.room, this.spotFor(a)) }
+
+  private sendEveryoneToMeeting() { ORDER.forEach((id, i) => { const a = this.s.agents[id]; a.path = planPath(a.pos, a.room, MEETING_SEATS[i]) }) }
+
+  // ---------- Conversões ----------
+  private toEvent(r: EventRow) {
+    const kind: EventKind = r.kind === 'error' ? 'approval' : r.kind
+    return { id: r.id, at: Date.parse(r.created_at), agent: isAgent(r.agent_id) ? r.agent_id : ('voce' as const), kind, text: r.text }
+  }
+
+  private toApproval(r: ApprovalRow): Approval {
+    return { id: r.id, agent: isAgent(r.agent_id) ? r.agent_id : 'sofia', kind: r.kind, title: r.title, body: r.body, createdAt: Date.parse(r.created_at) }
+  }
+
+  private pushMessage(r: MessageRow) {
+    if (!isAgent(r.agent_id)) return
+    const list = this.s.chats[r.agent_id]
+    if (list.some((m) => m.at === Date.parse(r.created_at) && m.text === r.text)) return
+    list.push({ from: r.sender === 'voce' ? 'voce' : r.agent_id, text: r.text, at: Date.parse(r.created_at) })
+  }
+
+  private toast(agent: AgentId, text: string) {
+    const id = this.toastSeq++
+    this.s.toasts.push({ id, agent, text })
+    setTimeout(() => { this.s.toasts = this.s.toasts.filter((t) => t.id !== id); this.notify() }, 5000)
+  }
+
+  private fail(title: string, detail: string) {
+    console.error(title, detail)
+    this.toast('sofia', `${title}. Tente de novo em instantes.`)
+    this.notify()
+  }
+}

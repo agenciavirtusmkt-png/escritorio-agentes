@@ -5,7 +5,8 @@ import { AgentPanel, money } from './AgentPanel'
 import { ApprovalCard } from './ApprovalCard'
 import { OfficeMap } from './OfficeMap'
 
-export function Header({ onMeeting, onApprovals }: { onMeeting: () => void; onApprovals: () => void }) {
+export function Header({ onMeeting, onApprovals, onAccount }: { onMeeting: () => void; onApprovals: () => void; onAccount: () => void }) {
+  const live = backend.mode === 'live'
   const w = useWorld()
   const agents = Object.values(w.agents)
   const working = agents.filter((a) => a.status === 'working').length
@@ -15,18 +16,19 @@ export function Header({ onMeeting, onApprovals }: { onMeeting: () => void; onAp
       <div className="brand">
         <div className="brand-mark" aria-hidden="true" />
         <h1 className="px">Escritório de Agentes</h1>
-        <span className="live"><i />{w.paused ? 'Pausado' : 'Ao vivo'}</span>
+        {live ? <span className="live"><i />Ao vivo</span> : <span className="live" style={{ background: '#2b2110', color: '#ffd27a' }}><i style={{ background: '#ffb020' }} />{w.paused ? 'Demonstração (pausada)' : 'Demonstração'}</span>}
       </div>
       <div className="stats">
         <div className="stat"><small>Trabalhando agora</small><b>{working} de {agents.length}</b></div>
         <div className="stat"><small>Leads</small><b>{w.funnel.prospected}</b></div>
         <button type="button" className="stat warn" onClick={onApprovals}><small>Esperando você</small><b>{w.approvals.length} {w.approvals.length === 1 ? 'aprovação' : 'aprovações'}</b></button>
-        <div className="stat"><small>Custo de IA (simulado)</small><b>{money(cost)}</b></div>
-        <div className="speed" role="group" aria-label="Velocidade da simulação">
+        <div className="stat"><small>{live ? 'Custo de IA' : 'Custo de IA (simulado)'}</small><b>{money(cost)}</b></div>
+        {!live && <div className="speed" role="group" aria-label="Velocidade da simulação">
           <button type="button" onClick={() => backend.togglePause()} aria-label={w.paused ? 'Continuar' : 'Pausar'}>{w.paused ? '▶' : '❚❚'}</button>
           {[1, 2, 4].map((s) => <button key={s} type="button" className={w.speed === s ? 'on' : ''} onClick={() => backend.setSpeed(s)}>{s}x</button>)}
-        </div>
+        </div>}
         <button type="button" className="btn btn-green" onClick={onMeeting}>Chamar reunião</button>
+        <button type="button" className="btn btn-ghost" onClick={onAccount}>{live ? 'Sair' : 'Entrar'}</button>
       </div>
     </header>
   )
@@ -76,7 +78,9 @@ export function Office({ selected, onSelect }: { selected: AgentId; onSelect: (i
       <div className="left">
         <OfficeMap selected={selected} onSelect={onSelect} />
         <FunnelBar />
-        <div className="hint">Fase 1: agentes simulados. Clique no nome de um agente para ver o painel dele. Aprove as mensagens e propostas para o funil andar.</div>
+        <div className="hint">{backend.mode === 'live'
+          ? 'Dados reais do Supabase, em tempo real. Os agentes começam a trabalhar sozinhos quando a IA for ligada.'
+          : 'Demonstração: agentes simulados. Clique no nome de um agente para ver o painel dele. Aprove as mensagens e propostas para o funil andar.'}</div>
       </div>
       <AgentPanel id={selected} />
     </div>
