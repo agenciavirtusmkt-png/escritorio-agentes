@@ -29,6 +29,9 @@ export class SupabaseBackend implements AgentBackend {
   private channel: RealtimeChannel | null = null
   private meetingId: number | null = null
   private toastSeq = 1
+  private working = false
+  private again = false
+  private timer: ReturnType<typeof setInterval> | null = null
 
   constructor() {
     const agents = {} as Record<AgentId, AgentRuntime>
@@ -73,11 +76,40 @@ export class SupabaseBackend implements AgentBackend {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, (p) => { void this.onMeeting(p.new as MeetingRow) })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_lines' }, (p) => { this.onLine(p.new as LineRow) })
       .subscribe()
+    this.timer = setInterval(() => this.kick(), 60000)
+    this.kick()
     this.notify()
     return true
   }
 
-  stop() { if (this.channel) void supabase.removeChannel(this.channel) }
+  stop() {
+    if (this.channel) void supabase.removeChannel(this.channel)
+    if (this.timer) clearInterval(this.timer)
+  }
+
+  /** Pede uma rodada de trabalho aos agentes (função "agentes" no Supabase). */
+  kick() {
+    if (this.working) { this.again = true; return }
+    this.working = true
+    void supabase.functions.invoke('agentes', { body: {} }).then(({ data, error }) => {
+      this.working = false
+      if (error) console.warn('Rodada dos agentes falhou', error)
+      const done = (data as { done?: string[] } | null)?.done ?? []
+      if (this.again || done.length >= 6) { this.again = false; this.kick() }
+    })
+  }
+
+  async addLeads(text: string) {
+    const rows = text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+      const [business, niche, city, instagram, website] = l.split(/[;\t]/).map((x) => x?.trim() || null)
+      return { business: business ?? l, niche, city, instagram, website }
+    }).filter((r) => r.business)
+    if (!rows.length) return 0
+    const r = await supabase.from('leads').insert(rows)
+    if (r.error) { this.fail('Não consegui cadastrar os leads', r.error.message); return 0 }
+    this.kick()
+    return rows.length
+  }
 
   // ---------- AgentBackend ----------
   getState() { return this.s }
@@ -108,6 +140,7 @@ export class SupabaseBackend implements AgentBackend {
       const r = await supabase.from('messages').insert({ agent_id: agent, sender: 'voce', text: t })
       if (r.error) return this.fail('Não consegui enviar a mensagem', r.error.message)
       await supabase.from('tasks').insert({ agent_id: agent, kind: 'instruction', input: { text: t } })
+      this.kick()
     })()
   }
 
@@ -119,6 +152,7 @@ export class SupabaseBackend implements AgentBackend {
     this.notify()
     void supabase.from('approvals').update({ status, resolved_at: new Date().toISOString() }).eq('id', id).then((r) => {
       if (r.error) this.fail('Não consegui registrar sua resposta', r.error.message)
+      else this.kick()
     })
   }
 

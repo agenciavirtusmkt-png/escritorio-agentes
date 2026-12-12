@@ -26,6 +26,7 @@ export const backend: AgentBackend = {
   startMeeting: (k) => current.startMeeting(k),
   sayInMeeting: (t) => current.sayInMeeting(t),
   endMeeting: () => current.endMeeting(),
+  addLeads: (t) => current.addLeads(t),
   setSpeed: (s) => current.setSpeed(s),
   togglePause: () => current.togglePause(),
 }

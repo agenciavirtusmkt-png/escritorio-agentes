@@ -46,6 +46,7 @@ export class Simulator implements AgentBackend {
   subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   private notify() { this.listeners.forEach((f) => f()) }
 
+  async addLeads() { return 0 }
   setSpeed(speed: number) { this.s.speed = speed; this.notify() }
   togglePause() { this.s.paused = !this.s.paused; this.notify() }
 

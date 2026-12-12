@@ -62,6 +62,8 @@ export function AgentPanel({ id }: { id: AgentId }) {
 
       {approvals.map((ap) => <ApprovalCard key={ap.id} ap={ap} />)}
 
+      {id === 'rafa' && backend.mode === 'live' && <AddLeads />}
+
       <div>
         <div className="px label">Linha do tempo</div>
         <div className="timeline">
@@ -91,5 +93,27 @@ export function AgentPanel({ id }: { id: AgentId }) {
         </form>
       </div>
     </aside>
+  )
+}
+
+function AddLeads() {
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    setBusy(true)
+    const n = await backend.addLeads(text)
+    setBusy(false)
+    if (n) { setText(''); setMsg(`${n} ${n === 1 ? 'lead enviado' : 'leads enviados'} para o Rafa analisar.`) }
+    else setMsg('Nenhum lead cadastrado. Confira o formato.')
+  }
+  return (
+    <div className="box" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="px label" style={{ marginBottom: 0 }}>Adicionar leads</div>
+      <label htmlFor="leads" className="hint">Um por linha: nome; nicho; cidade; instagram; site (se tiver)</label>
+      <textarea id="leads" className="input" style={{ minHeight: 90, padding: 10, resize: 'vertical' }} value={text} onChange={(e) => { setText(e.target.value); setMsg('') }} placeholder={'Clínica Sorriso; odontologia; Campinas; @clinicasorriso\nPet Feliz; pet shop; Santos'} />
+      <button type="button" className="btn btn-blue" disabled={!text.trim() || busy} onClick={save}>{busy ? 'Enviando…' : 'Enviar para o Rafa'}</button>
+      {msg && <div className="hint" role="status">{msg}</div>}
+    </div>
   )
 }

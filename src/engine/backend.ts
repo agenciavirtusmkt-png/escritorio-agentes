@@ -19,6 +19,8 @@ export interface AgentBackend {
   startMeeting(kind: MeetingState['kind']): void
   sayInMeeting(text: string): void
   endMeeting(): void
+  /** Cadastra leads (um por linha: nome; nicho; cidade; instagram; site). Só no modo real. */
+  addLeads(text: string): Promise<number>
   setSpeed(speed: number): void
   togglePause(): void
 }
