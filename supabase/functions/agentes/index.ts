@@ -79,6 +79,9 @@ async function instructions(db: Db, key: string) {
   const chat = (history ?? []).reverse().map((m) => `${m.sender === 'voce' ? 'Dono' : 'Você'}: ${m.text}`).join('\n')
   const r = await llm(key, `${PERSONAS[task.agent_id]} ${BASE_RULES} Responda ao dono em até 3 frases, confirmando o que vai fazer.${await guidance(db, task.agent_id)}`, `Fatos do escritório agora (use só isto para falar do andamento):\n${await officeFacts(db)}\n\nConversa recente:\n${chat}\n\nResponda à última mensagem do dono.`)
   await db.from('messages').insert({ agent_id: task.agent_id, sender: 'agent', text: r.text })
+  // Pedido de busca feito direto ao Rafa no chat vira busca de verdade
+  const said = String(task.input?.text ?? '')
+  if (task.agent_id === 'rafa' && /busc|prospect|procur|encontr|levant|pesquis/i.test(said)) await actOn(db, key, said, 'rafa')
   await db.from('tasks').update({ status: 'done', finished_at: new Date().toISOString(), output: { reply: r.text } }).eq('id', task.id)
   await spend(db, task.agent_id, r)
   await settle(db, task.agent_id)
@@ -114,7 +117,8 @@ async function approvals(db: Db, key: string) {
       await event(db, 'duda', 'done', `Site da ${lead.business} aprovado e pronto para publicar.`, lead.id)
     } else { await event(db, 'duda', 'work', `Refazendo o site da ${lead.business}`, lead.id); await draftSite(db, key, lead, true) }
   } else {
-    await event(db, null, 'you', `${ok ? 'Aprovou' : 'Pediu ajuste em'}: ${ap.title}`)
+    await event(db, null, 'you', `${ok ? 'Aprovou' : 'Pediu ajuste em'}: ${ap.kind === 'decision' ? ap.body : ap.title}`)
+    if (ok && ap.kind === 'decision') await actOn(db, key, ap.body, 'sofia')
   }
   await settle(db, ap.agent_id)
   return `aprovação ${ap.id}`
@@ -225,6 +229,27 @@ function digits(s: string) {
   let d = s.replace(/\D/g, '')
   if (d.length === 10 || d.length === 11) d = '55' + d // número brasileiro sem o código do país
   return d
+}
+
+// ---------- Decisões que viram ação ----------
+
+const MAX_SEARCHES_PER_DAY = 10
+
+/** Lê uma decisão aprovada (ou um pedido ao Rafa) e, se for uma busca de empresas, coloca a busca na fila. */
+async function actOn(db: Db, key: string, text: string, by: string) {
+  const r = await llm(key, `Você transforma pedidos do dono de uma agência em ações. Responda só com JSON: {"acao": "buscar" | "nenhuma", "nicho": "tipo de negócio", "cidade": "bairro e/ou cidade", "quantidade": número de 1 a 20}. Use "buscar" só quando o pedido for para procurar/prospectar empresas e disser o tipo de negócio e o lugar. Se faltar o tipo de negócio ou o lugar, use "nenhuma". Quantidade padrão: 10.`, text, true, 200)
+  await spend(db, by, r)
+  const a = parse<{ acao?: string; nicho?: string; cidade?: string; quantidade?: number }>(r.text)
+  if (a.acao !== 'buscar' || !a.nicho?.trim() || !a.cidade?.trim()) return
+  const since = new Date(); since.setHours(0, 0, 0, 0)
+  const { count } = await db.from('tasks').select('id', { count: 'exact', head: true }).eq('kind', 'prospect').gte('created_at', since.toISOString())
+  if ((count ?? 0) >= MAX_SEARCHES_PER_DAY) {
+    await event(db, 'rafa', 'error', `Não comecei a busca de ${a.nicho} em ${a.cidade}: já foram ${MAX_SEARCHES_PER_DAY} buscas hoje.`)
+    return
+  }
+  const limit = Math.min(20, Math.max(1, Math.round(Number(a.quantidade) || 10)))
+  await db.from('tasks').insert({ agent_id: 'rafa', kind: 'prospect', input: { niche: a.nicho.trim(), city: a.cidade.trim(), limit } })
+  await event(db, 'rafa', 'handoff', `Vou buscar ${limit} de ${a.nicho.trim()} em ${a.cidade.trim()}, como você pediu.`)
 }
 
 // ---------- WhatsApp (uazapi) ----------
@@ -410,7 +435,7 @@ async function closeMeeting(db: Db, key: string) {
   const { data: lines } = await db.from('meeting_lines').select('speaker,text').eq('meeting_id', m.id).order('created_at')
   if (!lines?.length) { await db.from('meetings').update({ summary: 'Reunião sem falas.' }).eq('id', m.id); return 'reunião vazia' }
   const transcript = lines.map((l) => `${NAMES[l.speaker] ?? l.speaker}: ${l.text}`).join('\n')
-  const r = await llm(key, `${PERSONAS.sofia} ${BASE_RULES} Escreva a ata da reunião. Responda só com JSON: {"resumo": "até 3 frases", "decisoes": ["decisão curta e acionável", ...]}. Inclua como decisão só o que o dono pediu ou concordou; no máximo 5.`, transcript, true)
+  const r = await llm(key, `${PERSONAS.sofia} ${BASE_RULES} Escreva a ata da reunião. Responda só com JSON: {"resumo": "até 3 frases", "decisoes": ["decisão curta e acionável", ...]}. Inclua como decisão só o que o dono pediu ou concordou; no máximo 5. Quando a decisão for procurar empresas, escreva assim: \"Buscar 10 <tipo de negócio> em <bairro, cidade>\".`, transcript, true)
   const out = parse<{ resumo?: string; decisoes?: string[] }>(r.text)
   await db.from('meetings').update({ summary: out.resumo || 'Ata gerada.' }).eq('id', m.id)
   for (const d of (out.decisoes ?? []).slice(0, 5)) {
