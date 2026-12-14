@@ -58,7 +58,7 @@ Deno.serve(async (req) => {
     const synced = await syncMetrix(db).catch(async (e) => { await event(db, 'sofia', 'error', String((e as Error).message ?? e).slice(0, 200)); return null })
     if (synced) done.push(synced)
     for (let i = 0; i < MAX_JOBS; i++) {
-      const job = (await prospectSearch(db)) || (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
+      const job = (await pendingSends(db)) || (await prospectSearch(db)) || (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
       if (!job) break
       done.push(job)
     }
@@ -99,8 +99,8 @@ async function approvals(db: Db, key: string) {
   const ok = ap.status === 'approved'
   if (lead && ap.kind === 'message' && ap.agent_id === 'bia') {
     if (ok) {
-      await db.from('leads').update({ stage: 'contacted' }).eq('id', lead.id)
-      await deliver(db, 'bia', ap, lead, `Mensagem para ${lead.business}`)
+      // Só conta como abordado quando a mensagem sai de verdade (ou você marca à mão na tela de leads).
+      if ((await deliver(db, 'bia', ap, lead, `Mensagem para ${lead.business}`)) === 'sent') await db.from('leads').update({ stage: 'contacted' }).eq('id', lead.id)
     } else {
       await event(db, 'bia', 'work', `Reescrevendo a mensagem para ${lead.business} a seu pedido`, lead.id)
       await draftOutreach(db, key, lead, ap.body)
@@ -148,7 +148,7 @@ async function qualify(db: Db, key: string) {
 async function outreach(db: Db, key: string) {
   const { data: leads } = await db.from('leads').select('*').eq('stage', 'qualified').order('updated_at').limit(10)
   for (const lead of leads ?? []) {
-    const { count } = await db.from('approvals').select('id', { count: 'exact', head: true }).eq('lead_id', lead.id).eq('kind', 'message').or('status.eq.pending,processed_at.is.null')
+    const { count } = await db.from('approvals').select('id', { count: 'exact', head: true }).eq('lead_id', lead.id).eq('kind', 'message').or('status.eq.pending,processed_at.is.null,and(status.eq.approved,sent_at.is.null)')
     if (count) continue
     await draftOutreach(db, key, lead)
     return `abordagem para ${lead.business}`
@@ -321,17 +321,30 @@ function uazapi() {
   return base && token ? { base, token } : null
 }
 
-/** Envia a mensagem aprovada pelo WhatsApp, respeitando o limite diário. Sem WhatsApp, avisa para enviar à mão. */
-async function deliver(db: Db, agent: string, ap: { id: number; body: string }, lead: Record<string, any>, label: string, after = '') {
+const WAITING = 'aguardando envio'
+
+/**
+ * Envia a mensagem aprovada pelo WhatsApp (Metrix ou uazapi), respeitando o limite diário.
+ * Se o envio estiver desligado ou o limite do dia acabou, a mensagem fica guardada e sai sozinha depois.
+ */
+async function deliver(db: Db, agent: string, ap: { id: number; body: string }, lead: Record<string, any>, label: string, after = ''): Promise<'sent' | 'waiting' | 'manual'> {
   const cfg = await settings(db) as Record<string, any>
   const api = uazapi()
   const mx = metrix()
-  const manual = async (why: string) => { await event(db, agent, 'done', `${label} aprovada. ${why} Envie pelo seu WhatsApp. ${after}`.trim(), lead.id) }
-  if (!cfg.whatsapp_enabled || (!api && !mx)) return manual('O envio automático está desligado.')
-  if (!lead.phone) return manual('O lead não tem telefone.')
+  const wait = async (why: string, text: string) => {
+    await db.from('approvals').update({ send_error: `${WAITING}: ${why}` }).eq('id', ap.id)
+    await event(db, agent, 'done', `${label} aprovada e guardada. ${text}`.trim(), lead.id)
+    return 'waiting' as const
+  }
+  const manual = async (why: string) => {
+    await event(db, agent, 'error', `${label} aprovada, mas não saiu: ${why} Envie pelo seu WhatsApp e marque na tela de leads. ${after}`.trim(), lead.id)
+    return 'manual' as const
+  }
+  if (!lead.phone) return manual('o lead não tem telefone.')
+  if (!cfg.whatsapp_enabled || (!api && !mx)) return wait('envio desligado', 'Ela sai sozinha quando você ligar "Enviar pelo WhatsApp quando eu aprovar" em Sua agência.')
   const since = new Date(); since.setHours(0, 0, 0, 0)
   const { count } = await db.from('wa_messages').select('id', { count: 'exact', head: true }).eq('direction', 'out').gte('created_at', since.toISOString())
-  if ((count ?? 0) >= (cfg.daily_send_limit ?? 15)) return manual(`O limite de ${cfg.daily_send_limit} envios por dia foi atingido.`)
+  if ((count ?? 0) >= (cfg.daily_send_limit ?? 15)) return wait('limite do dia', `O limite de ${cfg.daily_send_limit} envios por dia foi atingido; ela sai amanhã.`)
   // Com o Metrix ligado, a mensagem sai pelo número conectado lá e aparece no chat do card.
   const res = mx
     ? await fetch(`${mx.base}/api/public/v1/messages?resource=messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mx.token}` }, body: JSON.stringify({ numero: lead.phone, texto: ap.body }) })
@@ -339,11 +352,27 @@ async function deliver(db: Db, agent: string, ap: { id: number; body: string }, 
   const out = await res.json().catch(() => ({}))
   if (!res.ok) {
     await db.from('approvals').update({ send_error: String(out?.error ?? out?.message ?? res.status).slice(0, 300) }).eq('id', ap.id)
-    return manual('O WhatsApp recusou o envio.')
+    return manual(`o WhatsApp recusou (${String(out?.error ?? res.status).slice(0, 80)}).`)
   }
-  await db.from('approvals').update({ sent_at: new Date().toISOString() }).eq('id', ap.id)
+  await db.from('approvals').update({ sent_at: new Date().toISOString(), send_error: null }).eq('id', ap.id)
   await db.from('wa_messages').insert({ lead_id: lead.id, direction: 'out', text: ap.body, wa_id: String(out?.mensagem_id ?? out?.messageid ?? out?.id ?? '') || null })
   await event(db, agent, 'done', `${label} enviada pelo WhatsApp${mx ? ' (Metrix)' : ''}. ${after}`.trim(), lead.id)
+  return 'sent'
+}
+
+/** Mensagens aprovadas que ficaram guardadas: saem quando o envio estiver ligado (uma por rodada). */
+async function pendingSends(db: Db) {
+  const cfg = await settings(db) as Record<string, any>
+  if (!cfg.whatsapp_enabled || (!uazapi() && !metrix())) return null
+  const { data: ap } = await db.from('approvals').select('id,agent_id,kind,body,lead_id').eq('status', 'approved').is('sent_at', null).like('send_error', `${WAITING}%`).order('resolved_at').limit(1).maybeSingle()
+  if (!ap || !ap.lead_id) return null
+  const { data: lead } = await db.from('leads').select('*').eq('id', ap.lead_id).single()
+  if (!lead) { await db.from('approvals').update({ send_error: 'lead removido' }).eq('id', ap.id); return 'pendente sem lead' }
+  const label = ap.kind === 'price' ? `Proposta para ${lead.business}` : ap.agent_id === 'leo' ? `Resposta para ${lead.business}` : `Mensagem para ${lead.business}`
+  const r = await deliver(db, ap.agent_id, ap, lead, label)
+  if (r === 'waiting') return null // limite do dia: para por hoje
+  if (r === 'sent' && ap.agent_id === 'bia' && lead.stage === 'qualified') await db.from('leads').update({ stage: 'contacted' }).eq('id', lead.id)
+  return `envio guardado: ${lead.business}`
 }
 
 async function whatsappStatus() {
