@@ -71,7 +71,7 @@ export class SupabaseBackend implements AgentBackend {
     const open = (mt.data ?? [])[0] as MeetingRow | undefined
     if (open) await this.loadMeeting(open)
 
-    this.channel = supabase.channel('escritorio')
+    this.channel = supabase.channel(`escritorio-${Date.now()}-${Math.random().toString(36).slice(2)}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, (p) => { if (p.new && 'id' in p.new) this.applyAgent(p.new as AgentRow, false); this.notify() })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, (p) => { this.onEvent(p.new as EventRow) })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'approvals' }, (p) => { this.onApproval(p.new as ApprovalRow) })

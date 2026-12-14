@@ -21,22 +21,33 @@ export default function App() {
   const live = useRef<SupabaseBackend | null>(null)
 
   useEffect(() => {
+    let starting = false
     const goLive = async () => {
+      // O Supabase pode avisar o login duas vezes; só abre o escritório uma vez.
+      if (starting || live.current) return
+      starting = true
       const b = new SupabaseBackend()
       try {
-        const ok = await b.start()
+        let ok: boolean
+        try { ok = await b.start() } catch (e) {
+          console.warn('Primeira tentativa de carregar falhou, tentando de novo', e)
+          b.stop(); await new Promise((r) => setTimeout(r, 1500)); ok = await b.start()
+        }
         if (!ok) {
           await supabase.auth.signOut()
           setNotice('Esta conta ainda não está liberada como dona do escritório.')
           setGate('signedOut'); return
         }
-        live.current?.stop()
         live.current = b
         setBackend(b)
         setGate('live')
-      } catch {
+      } catch (e) {
+        console.error('Falha ao carregar o escritório', e)
+        b.stop()
         setNotice('Não consegui carregar os dados agora. Tente entrar de novo.')
         setGate('signedOut')
+      } finally {
+        starting = false
       }
     }
     supabase.auth.getSession().then(({ data }) => { if (data.session) void goLive(); else setGate('signedOut') })
