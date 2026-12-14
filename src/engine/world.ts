@@ -30,6 +30,8 @@ export const backend: AgentBackend = {
   setLeadStage: (i, st, e) => current.setLeadStage(i, st, e),
   getSiteDraft: (i) => current.getSiteDraft(i),
   saveSettings: (x) => current.saveSettings(x),
+  searchLeads: (n, c, l) => current.searchLeads(n, c, l),
+  whatsapp: (a) => current.whatsapp(a),
   setSpeed: (s) => current.setSpeed(s),
   togglePause: () => current.togglePause(),
 }

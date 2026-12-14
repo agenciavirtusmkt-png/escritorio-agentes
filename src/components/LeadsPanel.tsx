@@ -59,6 +59,11 @@ function LeadItem({ lead }: { lead: LeadRow }) {
         <span className="hint">{[lead.niche, lead.city].filter(Boolean).join(' · ')}</span>
         <span className="pill" style={{ marginLeft: 'auto', background: 'var(--panel2)', color }}><i style={{ background: color }} />{STAGE_LABEL[lead.stage]}</span>
       </div>
+      <div className="hint" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        {lead.phone ? <span>WhatsApp: +{lead.phone}</span> : <span>Sem telefone</span>}
+        {lead.rating !== null && <span>{lead.rating.toFixed(1)} ★ ({lead.reviews ?? 0})</span>}
+        {lead.mapsUrl && <a href={lead.mapsUrl} target="_blank" rel="noreferrer">Ver no Google Maps</a>}
+      </div>
       {lead.lastReply && <div className="hint">Cliente: “{lead.lastReply}”</div>}
       <div className="row" style={{ flexWrap: 'wrap' }}>
         {lead.stage === 'contacted' && !replying && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setReplying(true)}>Respondeu</button>}

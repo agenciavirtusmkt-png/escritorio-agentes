@@ -1,7 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { AGENTS, AGENT_BY_ID } from '../data/agents'
 import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
-import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingState, Settings, Spot, Status, WorldState } from '../types'
+import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingState, Settings, Spot, Status, WhatsappStatus, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
 import { speak } from './voice'
@@ -14,8 +14,8 @@ const isAgent = (x: unknown): x is AgentId => typeof x === 'string' && (ORDER as
 interface AgentRow { id: string; status: Status; now: string; tokens: number; calls: number; cost_usd: number | string }
 interface EventRow { id: number; agent_id: string | null; kind: EventKind | 'error'; text: string; created_at: string }
 interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; title: string; body: string; status: string; created_at: string; lead_id: number | null }
-interface LeadDb { id: number; business: string; niche: string | null; city: string | null; phone: string | null; stage: LeadStage; last_reply: string | null; proposal: string | null; has_site?: boolean; site_draft?: string | null; updated_at: string }
-const LEAD_COLS = 'id,business,niche,city,phone,stage,last_reply,proposal,updated_at,site_draft'
+interface LeadDb { id: number; business: string; niche: string | null; city: string | null; phone: string | null; stage: LeadStage; last_reply: string | null; proposal: string | null; site_draft?: string | null; updated_at: string; rating: number | null; reviews: number | null; maps_url: string | null }
+const LEAD_COLS = 'id,business,niche,city,phone,stage,last_reply,proposal,updated_at,site_draft,rating,reviews,maps_url'
 interface MessageRow { id: number; agent_id: string; sender: 'voce' | 'agent'; text: string; created_at: string }
 interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null }
 interface LineRow { id: number; meeting_id: number; speaker: string; text: string; created_at: string }
@@ -251,13 +251,13 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   private setLeads(rows: LeadDb[]) {
-    this.s.leads = rows.map((l): LeadRow => ({ id: l.id, business: l.business, niche: l.niche, city: l.city, phone: l.phone, stage: l.stage, lastReply: l.last_reply, proposal: l.proposal, hasSite: !!l.site_draft, updatedAt: Date.parse(l.updated_at) }))
+    this.s.leads = rows.map((l): LeadRow => ({ id: l.id, business: l.business, niche: l.niche, city: l.city, phone: l.phone, stage: l.stage, lastReply: l.last_reply, proposal: l.proposal, hasSite: !!l.site_draft, updatedAt: Date.parse(l.updated_at), rating: l.rating === null ? null : Number(l.rating), reviews: l.reviews, mapsUrl: l.maps_url }))
     this.computeFunnel(rows.map((x) => x.stage))
   }
 
   private async loadSettings() {
-    const r = await supabase.from('settings').select('agency_name,offer,price,delivery_days').eq('id', 1).maybeSingle()
-    if (r.data) this.s.settings = { agencyName: r.data.agency_name, offer: r.data.offer, price: r.data.price, deliveryDays: r.data.delivery_days }
+    const r = await supabase.from('settings').select('agency_name,offer,price,delivery_days,whatsapp_enabled,daily_send_limit').eq('id', 1).maybeSingle()
+    if (r.data) this.s.settings = { agencyName: r.data.agency_name, offer: r.data.offer, price: r.data.price, deliveryDays: r.data.delivery_days, whatsappEnabled: r.data.whatsapp_enabled, dailySendLimit: r.data.daily_send_limit }
   }
 
   async setLeadStage(id: number, stage: LeadStage, extra?: { lastReply?: string; phone?: string }) {
@@ -271,13 +271,26 @@ export class SupabaseBackend implements AgentBackend {
     return true
   }
 
+  async searchLeads(niche: string, city: string, limit: number) {
+    const r = await supabase.from('tasks').insert({ agent_id: 'rafa', kind: 'prospect', input: { niche, city, limit } })
+    if (r.error) { this.fail('Não consegui pedir a busca ao Rafa', r.error.message); return false }
+    this.kick()
+    return true
+  }
+
+  async whatsapp(action: 'whatsapp_status' | 'whatsapp_connect'): Promise<WhatsappStatus & { detail?: unknown }> {
+    const { data, error } = await supabase.functions.invoke('agentes', { body: { action } })
+    if (error) return { configured: false, error: 'Não consegui falar com o servidor.' }
+    return data as WhatsappStatus
+  }
+
   async getSiteDraft(leadId: number) {
     const r = await supabase.from('leads').select('site_draft').eq('id', leadId).maybeSingle()
     return (r.data?.site_draft as string | null) ?? ''
   }
 
   async saveSettings(x: Settings) {
-    const r = await supabase.from('settings').update({ agency_name: x.agencyName, offer: x.offer, price: x.price, delivery_days: x.deliveryDays }).eq('id', 1)
+    const r = await supabase.from('settings').update({ agency_name: x.agencyName, offer: x.offer, price: x.price, delivery_days: x.deliveryDays, whatsapp_enabled: x.whatsappEnabled, daily_send_limit: x.dailySendLimit }).eq('id', 1)
     if (r.error) { this.fail('Não consegui salvar as configurações', r.error.message); return false }
     this.s.settings = { ...x }
     this.notify()

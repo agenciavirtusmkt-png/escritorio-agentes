@@ -1,4 +1,4 @@
-import type { AgentId, LeadStage, MeetingState, Settings, WorldState } from '../types'
+import type { AgentId, LeadStage, MeetingState, Settings, WhatsappStatus, WorldState } from '../types'
 
 /**
  * Contrato entre a interface e "quem faz o trabalho".
@@ -26,6 +26,9 @@ export interface AgentBackend {
   /** HTML do rascunho de site feito pela Duda. */
   getSiteDraft(leadId: number): Promise<string>
   saveSettings(s: Settings): Promise<boolean>
+  /** Pede ao Rafa uma busca no Google Maps. */
+  searchLeads(niche: string, city: string, limit: number): Promise<boolean>
+  whatsapp(action: 'whatsapp_status' | 'whatsapp_connect'): Promise<WhatsappStatus & { detail?: unknown }>
   setSpeed(speed: number): void
   togglePause(): void
 }

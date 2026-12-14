@@ -64,6 +64,7 @@ export function AgentPanel({ id }: { id: AgentId }) {
 
       {approvals.map((ap) => <ApprovalCard key={ap.id} ap={ap} />)}
 
+      {id === 'rafa' && backend.mode === 'live' && <SearchLeads />}
       {id === 'rafa' && backend.mode === 'live' && <AddLeads />}
 
       <div>
@@ -103,6 +104,29 @@ export function AgentPanel({ id }: { id: AgentId }) {
         {backend.mode === 'live' && <PushToTalk label={`Segure e fale com ${def.name}`} onText={(t) => backend.sendMessage(id, t)} />}
       </div>
     </aside>
+  )
+}
+
+function SearchLeads() {
+  const [niche, setNiche] = useState('')
+  const [city, setCity] = useState('')
+  const [limit, setLimit] = useState(10)
+  const [msg, setMsg] = useState('')
+  const go = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!niche.trim() || !city.trim()) { setMsg('Diga o nicho e a cidade.'); return }
+    const ok = await backend.searchLeads(niche.trim(), city.trim(), limit)
+    setMsg(ok ? `Pedido enviado. O Rafa vai buscar até ${limit} empresas e analisar cada uma.` : 'Não consegui pedir a busca.')
+  }
+  return (
+    <form className="box" onSubmit={go} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="px label" style={{ marginBottom: 0 }}>Buscar no Google Maps</div>
+      <label className="field">O quê<input className="input" placeholder="Ex.: clínica odontológica" value={niche} onChange={(e) => { setNiche(e.target.value); setMsg('') }} /></label>
+      <label className="field">Onde<input className="input" placeholder="Ex.: Campinas SP" value={city} onChange={(e) => { setCity(e.target.value); setMsg('') }} /></label>
+      <label className="field">Quantas (até 20)<input className="input" type="number" min={1} max={20} value={limit} onChange={(e) => setLimit(Math.min(20, Math.max(1, Number(e.target.value) || 1)))} /></label>
+      <button type="submit" className="btn btn-blue">Mandar o Rafa buscar</button>
+      {msg && <div className="hint" role="status">{msg}</div>}
+    </form>
   )
 }
 

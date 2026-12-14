@@ -34,13 +34,20 @@ Deno.serve(async (req) => {
   const anonKey = envKey('SUPABASE_PUBLISHABLE_KEYS', 'SUPABASE_ANON_KEY')
   const openaiKey = Deno.env.get('OPENAI_API_KEY')
 
-  // Só o dono do escritório pode acionar a rodada: o RLS só devolve agentes para ele.
-  const auth = req.headers.get('Authorization') ?? ''
-  const asUser = createClient(url, anonKey, { global: { headers: { Authorization: auth } } })
-  const check = await asUser.from('agents').select('id').limit(1)
-  if (check.error || !check.data?.length) return json({ error: 'not_owner' }, 401)
+  // Quem pode acionar: o dono (o RLS só devolve agentes para ele) ou o webhook do WhatsApp (segredo interno).
+  const workerSecret = Deno.env.get('WORKER_SECRET')
+  const fromWorker = !!workerSecret && req.headers.get('x-worker-secret') === workerSecret
+  if (!fromWorker) {
+    const auth = req.headers.get('Authorization') ?? ''
+    const asUser = createClient(url, anonKey, { global: { headers: { Authorization: auth } } })
+    const check = await asUser.from('agents').select('id').limit(1)
+    if (check.error || !check.data?.length) return json({ error: 'not_owner' }, 401)
+  }
 
   const db = createClient(url, serviceKey)
+  const body = await req.json().catch(() => ({}))
+  if (body?.action === 'whatsapp_status') return json(await whatsappStatus())
+  if (body?.action === 'whatsapp_connect') return json(await whatsappConnect(url))
   if (!openaiKey) {
     await event(db, 'sofia', 'error', 'A chave da OpenAI ainda não foi configurada no Supabase.')
     return json({ error: 'missing_openai_key' }, 500)
@@ -49,7 +56,7 @@ Deno.serve(async (req) => {
   const done: string[] = []
   try {
     for (let i = 0; i < MAX_JOBS; i++) {
-      const job = (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
+      const job = (await prospectSearch(db)) || (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
       if (!job) break
       done.push(job)
     }
@@ -88,18 +95,18 @@ async function approvals(db: Db, key: string) {
   if (lead && ap.kind === 'message' && ap.agent_id === 'bia') {
     if (ok) {
       await db.from('leads').update({ stage: 'contacted' }).eq('id', lead.id)
-      await event(db, 'bia', 'done', `Mensagem para ${lead.business} aprovada. Envie pelo seu WhatsApp.`, lead.id)
+      await deliver(db, 'bia', ap, lead, `Mensagem para ${lead.business}`)
     } else {
       await event(db, 'bia', 'work', `Reescrevendo a mensagem para ${lead.business} a seu pedido`, lead.id)
       await draftOutreach(db, key, lead, ap.body)
     }
   } else if (lead && ap.kind === 'message' && ap.agent_id === 'leo') {
-    if (ok) await event(db, 'leo', 'done', `Resposta para ${lead.business} aprovada. Envie pelo WhatsApp e marque quando a reunião for confirmada.`, lead.id)
+    if (ok) await deliver(db, 'leo', ap, lead, `Resposta para ${lead.business}`, 'Marque na tela de leads quando a reunião for confirmada.')
     else { await event(db, 'leo', 'work', `Reescrevendo a resposta para ${lead.business}`, lead.id); await draftLeo(db, key, lead, ap.body) }
   } else if (lead && ap.kind === 'price') {
     if (ok) {
       await db.from('leads').update({ stage: 'proposal', proposal: ap.body }).eq('id', lead.id)
-      await event(db, 'carla', 'done', `Proposta para ${lead.business} aprovada. Envie ao cliente e marque se ele fechar.`, lead.id)
+      await deliver(db, 'carla', ap, lead, `Proposta para ${lead.business}`, 'Marque na tela de leads se o cliente fechar.')
     } else { await event(db, 'carla', 'work', `Refazendo a proposta para ${lead.business}`, lead.id); await draftProposal(db, key, lead, ap.body) }
   } else if (lead && ap.kind === 'site') {
     if (ok) {
@@ -120,7 +127,7 @@ async function qualify(db: Db, key: string) {
   await setAgent(db, 'rafa', 'working', `Analisando ${lead.business}`)
   await event(db, 'rafa', 'work', `Analisando ${lead.business}`, lead.id)
   const r = await llm(key, `${PERSONAS.rafa} ${BASE_RULES} Responda só com JSON: {"qualificado": true|false, "motivo": "uma frase"}. Um negócio é qualificado quando não tem site próprio (ou só tem rede social) e parece ativo.${await guidance(db, 'rafa')}`,
-    `Negócio: ${lead.business}\nNicho: ${lead.niche ?? 'não informado'}\nCidade: ${lead.city ?? 'não informada'}\nSite: ${lead.website || 'nenhum'}\nInstagram: ${lead.instagram || 'não informado'}\nObservações: ${lead.notes || 'nenhuma'}`, true)
+    `Negócio: ${lead.business}\nNicho: ${lead.niche ?? 'não informado'}\nCidade: ${lead.city ?? 'não informada'}\nSite: ${lead.website || 'nenhum'}\nInstagram: ${lead.instagram || 'não informado'}\nObservações: ${lead.notes || 'nenhuma'}\nGoogle: ${lead.rating ? `${lead.rating} estrelas (${lead.reviews ?? 0} avaliações)` : 'sem avaliações'}\nTelefone: ${lead.phone ? 'tem' : 'não tem'}`, true)
   const out = parse<{ qualificado?: boolean; motivo?: string }>(r.text)
   const ok = out.qualificado !== false && !lead.website
   await db.from('leads').update({ stage: ok ? 'qualified' : 'discarded', owner_agent: ok ? 'bia' : 'rafa', notes: [lead.notes, `Rafa: ${out.motivo ?? ''}`].filter(Boolean).join('\n') }).eq('id', lead.id)
@@ -155,6 +162,116 @@ async function draftOutreach(db: Db, key: string, lead: Record<string, string | 
 }
 
 
+// ---------- Prospecção (Google Maps) ----------
+
+/** Rafa busca empresas no Google Maps a partir de um pedido seu (nicho + cidade). */
+async function prospectSearch(db: Db) {
+  const { data: task } = await db.from('tasks').select('id,input').eq('kind', 'prospect').eq('status', 'queued').order('created_at').limit(1).maybeSingle()
+  if (!task) return null
+  await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id)
+  const niche = String(task.input?.niche ?? '').trim()
+  const city = String(task.input?.city ?? '').trim()
+  const limit = Math.min(20, Math.max(1, Number(task.input?.limit) || 10))
+  const key = Deno.env.get('GOOGLE_PLACES_KEY')
+  if (!key) {
+    await db.from('tasks').update({ status: 'failed', finished_at: new Date().toISOString() }).eq('id', task.id)
+    await event(db, 'rafa', 'error', 'Não consigo buscar no Google Maps: falta a chave GOOGLE_PLACES_KEY no Supabase.')
+    return 'busca sem chave'
+  }
+  await setAgent(db, 'rafa', 'working', `Buscando ${niche} em ${city} no Google Maps`)
+  await event(db, 'rafa', 'work', `Buscando ${niche} em ${city} no Google Maps`)
+  const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': key,
+      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.rating,places.userRatingCount,places.businessStatus,places.googleMapsUri',
+    },
+    body: JSON.stringify({ textQuery: `${niche} em ${city}`, languageCode: 'pt-BR', regionCode: 'BR', pageSize: limit }),
+  })
+  const out = await res.json()
+  if (!res.ok) {
+    await db.from('tasks').update({ status: 'failed', finished_at: new Date().toISOString(), output: out }).eq('id', task.id)
+    await event(db, 'rafa', 'error', `O Google Maps recusou a busca: ${out?.error?.message ?? res.status}`)
+    await settle(db, 'rafa')
+    return 'busca falhou'
+  }
+  let added = 0, skipped = 0
+  for (const p of out.places ?? []) {
+    if (p.businessStatus && p.businessStatus !== 'OPERATIONAL') { skipped++; continue }
+    const phone = digits(p.internationalPhoneNumber ?? p.nationalPhoneNumber ?? '')
+    const row = {
+      business: p.displayName?.text ?? 'Sem nome', niche, city, place_id: p.id,
+      phone: phone || null, website: p.websiteUri ?? null, address: p.formattedAddress ?? null,
+      maps_url: p.googleMapsUri ?? null, rating: p.rating ?? null, reviews: p.userRatingCount ?? null,
+    }
+    const ins = await db.from('leads').insert(row)
+    if (ins.error) skipped++
+    else added++
+  }
+  await db.from('tasks').update({ status: 'done', finished_at: new Date().toISOString(), output: { added, skipped } }).eq('id', task.id)
+  await event(db, 'rafa', 'done', `Encontrei ${added} ${added === 1 ? 'empresa nova' : 'empresas novas'} de ${niche} em ${city}${skipped ? ` (${skipped} repetidas ou fechadas)` : ''}. Vou analisar uma por uma.`)
+  await settle(db, 'rafa')
+  return `busca: ${added} leads`
+}
+
+function digits(s: string) {
+  let d = s.replace(/\D/g, '')
+  if (d.length === 10 || d.length === 11) d = '55' + d // número brasileiro sem o código do país
+  return d
+}
+
+// ---------- WhatsApp (uazapi) ----------
+
+function uazapi() {
+  const base = (Deno.env.get('UAZAPI_URL') ?? '').replace(/\/+$/, '')
+  const token = Deno.env.get('UAZAPI_TOKEN') ?? ''
+  return base && token ? { base, token } : null
+}
+
+/** Envia a mensagem aprovada pelo WhatsApp, respeitando o limite diário. Sem WhatsApp, avisa para enviar à mão. */
+async function deliver(db: Db, agent: string, ap: { id: number; body: string }, lead: Record<string, any>, label: string, after = '') {
+  const cfg = await settings(db) as Record<string, any>
+  const api = uazapi()
+  const manual = async (why: string) => { await event(db, agent, 'done', `${label} aprovada. ${why} Envie pelo seu WhatsApp. ${after}`.trim(), lead.id) }
+  if (!cfg.whatsapp_enabled || !api) return manual('O envio automático está desligado.')
+  if (!lead.phone) return manual('O lead não tem telefone.')
+  const since = new Date(); since.setHours(0, 0, 0, 0)
+  const { count } = await db.from('wa_messages').select('id', { count: 'exact', head: true }).eq('direction', 'out').gte('created_at', since.toISOString())
+  if ((count ?? 0) >= (cfg.daily_send_limit ?? 15)) return manual(`O limite de ${cfg.daily_send_limit} envios por dia foi atingido.`)
+  const res = await fetch(`${api.base}/send/text`, { method: 'POST', headers: { 'Content-Type': 'application/json', token: api.token }, body: JSON.stringify({ number: lead.phone, text: ap.body }) })
+  const out = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    await db.from('approvals').update({ send_error: String(out?.error ?? out?.message ?? res.status).slice(0, 300) }).eq('id', ap.id)
+    return manual('O WhatsApp recusou o envio.')
+  }
+  await db.from('approvals').update({ sent_at: new Date().toISOString() }).eq('id', ap.id)
+  await db.from('wa_messages').insert({ lead_id: lead.id, direction: 'out', text: ap.body, wa_id: String(out?.messageid ?? out?.id ?? '') || null })
+  await event(db, agent, 'done', `${label} enviada pelo WhatsApp. ${after}`.trim(), lead.id)
+}
+
+async function whatsappStatus() {
+  const api = uazapi()
+  if (!api) return { configured: false }
+  const res = await fetch(`${api.base}/instance/status`, { headers: { token: api.token } })
+  const out = await res.json().catch(() => ({}))
+  const inst = out?.instance ?? out
+  return { configured: true, ok: res.ok, status: inst?.status ?? out?.status ?? null, name: inst?.profileName ?? inst?.name ?? null }
+}
+
+/** Aponta o webhook da instância para a função "whatsapp" deste projeto. */
+async function whatsappConnect(projectUrl: string) {
+  const api = uazapi()
+  const secret = Deno.env.get('WEBHOOK_SECRET')
+  if (!api || !secret) return { ok: false, error: 'missing_config' }
+  const res = await fetch(`${api.base}/webhook`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', token: api.token },
+    body: JSON.stringify({ enabled: true, url: `${projectUrl}/functions/v1/whatsapp?s=${secret}`, events: ['messages'], excludeMessages: ['wasSentByApi', 'fromMeYes', 'isGroupYes'] }),
+  })
+  const out = await res.json().catch(() => ({}))
+  return { ok: res.ok, detail: res.ok ? null : out }
+}
+
 // ---------- Fase 3: Léo, Carla e Duda ----------
 
 /** Já existe trabalho deste agente para o lead desde a última mudança de etapa? */
@@ -164,7 +281,7 @@ async function alreadyDone(db: Db, agent: string, lead: { id: number; updated_at
 }
 
 async function settings(db: Db) {
-  const { data } = await db.from('settings').select('agency_name,offer,price,delivery_days').eq('id', 1).maybeSingle()
+  const { data } = await db.from('settings').select('agency_name,offer,price,delivery_days,whatsapp_enabled,daily_send_limit').eq('id', 1).maybeSingle()
   return data ?? { agency_name: 'a agência', offer: 'Landing page', price: '', delivery_days: 5 }
 }
 

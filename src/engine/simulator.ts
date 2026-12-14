@@ -50,6 +50,8 @@ export class Simulator implements AgentBackend {
   async setLeadStage() { return false }
   async getSiteDraft() { return '' }
   async saveSettings() { return false }
+  async searchLeads() { return false }
+  async whatsapp() { return { configured: false } }
   setSpeed(speed: number) { this.s.speed = speed; this.notify() }
   togglePause() { this.s.paused = !this.s.paused; this.notify() }
 

@@ -132,6 +132,11 @@ export interface LeadRow {
   proposal: string | null
   hasSite: boolean
   updatedAt: number
+  rating: number | null
+  reviews: number | null
+  mapsUrl: string | null
 }
 
-export interface Settings { agencyName: string; offer: string; price: string; deliveryDays: number }
+export interface Settings { agencyName: string; offer: string; price: string; deliveryDays: number; whatsappEnabled: boolean; dailySendLimit: number }
+
+export interface WhatsappStatus { configured: boolean; ok?: boolean; status?: string | null; name?: string | null; error?: string }
