@@ -164,13 +164,14 @@ export class SupabaseBackend implements AgentBackend {
     void supabase.from('meetings').insert({ kind }).select('id').single().then((r) => {
       if (r.error) return this.fail('Não consegui abrir a reunião', r.error.message)
       this.meetingId = (r.data as { id: number }).id
+      this.kick()
     })
   }
 
   sayInMeeting(text: string) {
     const t = text.trim()
     if (!t || !this.meetingId) return
-    void supabase.from('meeting_lines').insert({ meeting_id: this.meetingId, speaker: 'voce', text: t })
+    void supabase.from('meeting_lines').insert({ meeting_id: this.meetingId, speaker: 'voce', text: t }).then(() => this.kick())
   }
 
   endMeeting() {
@@ -179,7 +180,7 @@ export class SupabaseBackend implements AgentBackend {
     this.meetingId = null
     for (const a of Object.values(this.s.agents)) this.placeFor(a)
     this.notify()
-    if (id) void supabase.from('meetings').update({ ended_at: new Date().toISOString() }).eq('id', id)
+    if (id) void supabase.from('meetings').update({ ended_at: new Date().toISOString() }).eq('id', id).then(() => this.kick())
   }
 
   // ---------- Tempo real ----------
@@ -226,6 +227,7 @@ export class SupabaseBackend implements AgentBackend {
     this.s.meeting.lines.push({ who, text: r.text })
     this.s.meeting.speaking = who === 'voce' ? null : who
     this.notify()
+    if (who !== 'voce') this.kick()
   }
 
   private async loadMeeting(m: MeetingRow) {

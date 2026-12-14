@@ -71,7 +71,7 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         <div>
           <div className="px label">Transcrição ao vivo</div>
           <div className="transcript" ref={list}>
-            {m.lines.length === 0 && <div className="hint">{backend.mode === 'live' ? 'Reunião aberta. Os agentes passam a falar sozinhos quando a IA for ligada; por enquanto, suas falas ficam registradas.' : 'A equipe está chegando na sala…'}</div>}
+            {m.lines.length === 0 && <div className="hint">{backend.mode === 'live' ? 'A Sofia vai abrir a reunião em instantes…' : 'A equipe está chegando na sala…'}</div>}
             {m.lines.map((l, i) => (
               <div key={i}><b style={{ color: l.who === 'voce' ? '#7cc4ff' : AGENT_BY_ID[l.who].color }}>{l.who === 'voce' ? 'Você' : AGENT_BY_ID[l.who].name}:</b> {l.text}</div>
             ))}
@@ -79,7 +79,7 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         </div>
         <div className="approval">
           <h4>Decisões desta reunião</h4>
-          {m.decisions.length === 0 ? <p>Nenhuma ainda. Ao encerrar, as decisões vão para a sua fila de aprovações.</p> : m.decisions.map((d, i) => <p key={i}>• {d}</p>)}
+          {backend.mode === 'live' ? <p>Depois da rodada de abertura, escreva suas orientações. Ao encerrar, a Sofia escreve a ata e as decisões vão para a sua aprovação. Decisões aprovadas passam a guiar a equipe.</p> : m.decisions.length === 0 ? <p>Nenhuma ainda. Ao encerrar, as decisões vão para a sua fila de aprovações.</p> : m.decisions.map((d, i) => <p key={i}>• {d}</p>)}
         </div>
       </aside>
     </div>
