@@ -1,7 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { AGENTS, AGENT_BY_ID } from '../data/agents'
 import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
-import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingOptions, MeetingState, Settings, Spot, Status, WhatsappStatus, WorldState } from '../types'
+import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingOptions, MeetingState, Settings, TeamLine, Spot, Status, WhatsappStatus, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
 import { speak, speakChat } from './voice'
@@ -21,6 +21,7 @@ interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; ti
 interface LeadDb { id: number; business: string; niche: string | null; city: string | null; phone: string | null; stage: LeadStage; last_reply: string | null; proposal: string | null; site_draft?: string | null; updated_at: string; rating: number | null; reviews: number | null; maps_url: string | null }
 const LEAD_COLS = 'id,business,niche,city,phone,stage,last_reply,proposal,updated_at,site_draft,rating,reviews,maps_url'
 interface MessageRow { id: number; agent_id: string; sender: 'voce' | 'agent'; text: string; created_at: string }
+interface TeamRow { id: number; speaker: string; text: string; topic: string | null; created_at: string }
 interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null; participants: string[] | null; place: 'reuniao' | 'sala' | null }
 interface LineRow { id: number; meeting_id: number; speaker: string; text: string; created_at: string }
 
@@ -50,7 +51,7 @@ export class SupabaseBackend implements AgentBackend {
       chats: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['chats'],
       funnel: { prospected: 0, contacted: 0, replied: 0, meetings: 0, proposals: 0, sales: 0 },
       leadQueue: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['leadQueue'],
-      meeting: null, toasts: [], leads: [], settings: null,
+      meeting: null, toasts: [], leads: [], settings: null, teamChat: [],
     }
   }
 
@@ -72,6 +73,8 @@ export class SupabaseBackend implements AgentBackend {
     for (const r of (ms.data ?? []) as MessageRow[]) this.pushMessage(r)
     this.setLeads((ld.data ?? []) as LeadDb[])
     await this.loadSettings()
+    const tc = await supabase.from('team_chat').select('id,speaker,text,topic,created_at').order('created_at', { ascending: false }).limit(40)
+    this.s.teamChat = ((tc.data ?? []) as TeamRow[]).filter((r) => isAgent(r.speaker)).map((r) => this.toTeam(r)).reverse()
     const open = (mt.data ?? [])[0] as MeetingRow | undefined
     if (open) await this.loadMeeting(open)
 
@@ -83,6 +86,7 @@ export class SupabaseBackend implements AgentBackend {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'leads' }, () => { void this.refreshFunnel() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, (p) => { void this.onMeeting(p.new as MeetingRow) })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_lines' }, (p) => { this.onLine(p.new as LineRow) })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'team_chat' }, (p) => { this.onTeam(p.new as TeamRow) })
       .subscribe()
     this.timer = setInterval(() => this.kick(), 60000)
     this.kick()
@@ -268,8 +272,13 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   private async loadSettings() {
-    const r = await supabase.from('settings').select('agency_name,offer,price,delivery_days,whatsapp_enabled,daily_send_limit').eq('id', 1).maybeSingle()
-    if (r.data) this.s.settings = { agencyName: r.data.agency_name, offer: r.data.offer, price: r.data.price, deliveryDays: r.data.delivery_days, whatsappEnabled: r.data.whatsapp_enabled, dailySendLimit: r.data.daily_send_limit }
+    const r = await supabase.from('settings').select('agency_name,offer,price,delivery_days,whatsapp_enabled,daily_send_limit,addon,routines_enabled,work_start,work_end,work_days,daily_outreach,prospect_per_hour').eq('id', 1).maybeSingle()
+    const d = r.data
+    if (d) this.s.settings = {
+      agencyName: d.agency_name, offer: d.offer, price: d.price, deliveryDays: d.delivery_days, whatsappEnabled: d.whatsapp_enabled, dailySendLimit: d.daily_send_limit,
+      addon: d.addon ?? '', routinesEnabled: d.routines_enabled ?? true, workStart: d.work_start ?? 8, workEnd: d.work_end ?? 18, workDays: d.work_days ?? [1, 2, 3, 4, 5],
+      dailyOutreach: d.daily_outreach ?? 15, prospectPerHour: d.prospect_per_hour ?? 5,
+    }
   }
 
   async setLeadStage(id: number, stage: LeadStage, extra?: { lastReply?: string; phone?: string }) {
@@ -302,7 +311,10 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   async saveSettings(x: Settings) {
-    const r = await supabase.from('settings').update({ agency_name: x.agencyName, offer: x.offer, price: x.price, delivery_days: x.deliveryDays, whatsapp_enabled: x.whatsappEnabled, daily_send_limit: x.dailySendLimit }).eq('id', 1)
+    const r = await supabase.from('settings').update({
+      agency_name: x.agencyName, offer: x.offer, price: x.price, delivery_days: x.deliveryDays, whatsapp_enabled: x.whatsappEnabled, daily_send_limit: x.dailySendLimit,
+      addon: x.addon, routines_enabled: x.routinesEnabled, work_start: x.workStart, work_end: x.workEnd, work_days: x.workDays, daily_outreach: x.dailyOutreach, prospect_per_hour: x.prospectPerHour,
+    }).eq('id', 1)
     if (r.error) { this.fail('Não consegui salvar as configurações', r.error.message); return false }
     this.s.settings = { ...x }
     this.notify()
@@ -375,6 +387,17 @@ export class SupabaseBackend implements AgentBackend {
   private toEvent(r: EventRow) {
     const kind: EventKind = r.kind === 'error' ? 'approval' : r.kind
     return { id: r.id, at: Date.parse(r.created_at), agent: isAgent(r.agent_id) ? r.agent_id : ('voce' as const), kind, text: r.text }
+  }
+
+  private toTeam(r: TeamRow): TeamLine { return { id: r.id, speaker: r.speaker as AgentId, text: r.text, topic: r.topic, at: Date.parse(r.created_at) } }
+
+  private onTeam(r: TeamRow) {
+    if (!r || !isAgent(r.speaker)) return
+    const line = this.toTeam(r)
+    this.s.teamChat.push(line)
+    if (this.s.teamChat.length > 60) this.s.teamChat.splice(0, this.s.teamChat.length - 60)
+    this.say(this.s.agents[line.speaker], line.text.length > 40 ? line.text.slice(0, 38) + '…' : line.text)
+    this.notify()
   }
 
   private toApproval(r: ApprovalRow): Approval {

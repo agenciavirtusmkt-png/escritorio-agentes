@@ -6,6 +6,7 @@ import type { AgentId, EventKind } from '../types'
 import { ApprovalCard } from './ApprovalCard'
 import { setChatAuto, speak, useVoice } from '../engine/voice'
 import { PushToTalk } from './PushToTalk'
+import { Targets } from './Targets'
 
 export const KIND_COLOR: Record<EventKind, string> = {
   work: '#3ddc84', done: '#3ddc84', handoff: '#7cc4ff', approval: '#ffb020', idle: '#9aa6bd', you: '#ffb020', meeting: '#7cc4ff',
@@ -81,6 +82,7 @@ export function AgentPanel({ id, onCall }: { id: AgentId; onCall: (id: AgentId, 
 
       {id === 'rafa' && backend.mode === 'live' && <SearchLeads />}
       {id === 'rafa' && backend.mode === 'live' && <AddLeads />}
+      {id === 'rafa' && backend.mode === 'live' && <Targets />}
 
       <div>
         <div className="px label">Linha do tempo</div>

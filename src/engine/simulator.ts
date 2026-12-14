@@ -37,7 +37,7 @@ export class Simulator implements AgentBackend {
       chats: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['chats'],
       funnel: { prospected: 0, contacted: 0, replied: 0, meetings: 0, proposals: 0, sales: 0 },
       leadQueue: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['leadQueue'],
-      meeting: null, toasts: [], leads: [], settings: null,
+      meeting: null, toasts: [], leads: [], settings: null, teamChat: [],
     }
   }
 

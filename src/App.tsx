@@ -3,6 +3,7 @@ import { Login } from './components/Login'
 import { SettingsDialog } from './components/SettingsDialog'
 import { MeetingRoom } from './components/MeetingRoom'
 import { NewMeetingDialog } from './components/NewMeetingDialog'
+import { TrainingDialog } from './components/TrainingDialog'
 import { ApprovalsDrawer, Header, Office, Toasts } from './components/Office'
 import { Simulator } from './engine/simulator'
 import { SupabaseBackend } from './engine/supabaseBackend'
@@ -60,6 +61,7 @@ export default function App() {
   }, [])
 
   const [newMeeting, setNewMeeting] = useState(false)
+  const [training, setTraining] = useState(false)
   // Reunião já aberta: volta para ela; senão, escolhe quem participa
   const openMeeting = () => { if (backend.getState().meeting) setView('meeting'); else setNewMeeting(true) }
   const callToRoom = (id: AgentId, firstLine?: string) => {
@@ -76,12 +78,14 @@ export default function App() {
         onMeeting={openMeeting}
         onApprovals={() => setDrawer(true)}
         onSettings={() => setSettings(true)}
+        onTraining={() => setTraining(true)}
         onAccount={() => { if (gate === 'live') void supabase.auth.signOut(); else setGate('signedOut') }}
       />
       {view === 'office' ? <Office selected={selected} onSelect={setSelected} onCall={callToRoom} /> : <MeetingRoom onLeave={() => setView('office')} />}
       {newMeeting && <NewMeetingDialog onClose={() => setNewMeeting(false)} onStarted={() => { setNewMeeting(false); setView('meeting') }} />}
       {drawer && <ApprovalsDrawer onClose={() => setDrawer(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+      {training && <TrainingDialog onClose={() => setTraining(false)} />}
       <Toasts />
     </div>
   )

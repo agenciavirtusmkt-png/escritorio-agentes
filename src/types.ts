@@ -67,7 +67,7 @@ export interface AgentEvent {
 export interface Approval {
   id: number
   agent: AgentId
-  kind: 'message' | 'price' | 'decision' | 'site'
+  kind: 'message' | 'price' | 'decision' | 'site' | 'alert'
   leadId?: number
   title: string
   body: string
@@ -127,6 +127,7 @@ export interface WorldState {
   toasts: Toast[]
   leads: LeadRow[]
   settings: Settings | null
+  teamChat: TeamLine[]
 }
 
 export type LeadStage = 'prospected' | 'qualified' | 'discarded' | 'contacted' | 'replied' | 'meeting' | 'proposal' | 'sold' | 'lost' | 'delivered'
@@ -148,6 +149,12 @@ export interface LeadRow {
   mapsUrl: string | null
 }
 
-export interface Settings { agencyName: string; offer: string; price: string; deliveryDays: number; whatsappEnabled: boolean; dailySendLimit: number }
+export interface Settings {
+  agencyName: string; offer: string; price: string; deliveryDays: number; whatsappEnabled: boolean; dailySendLimit: number
+  addon: string; routinesEnabled: boolean; workStart: number; workEnd: number; workDays: number[]; dailyOutreach: number; prospectPerHour: number
+}
+
+/** Fala no chat interno da equipe. */
+export interface TeamLine { id: number; speaker: AgentId; text: string; topic: string | null; at: number }
 
 export interface WhatsappStatus { configured: boolean; ok?: boolean; status?: string | null; name?: string | null; error?: string }

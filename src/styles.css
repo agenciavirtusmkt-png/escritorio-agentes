@@ -109,3 +109,14 @@ button, input { font-family: inherit; }
 .pick input { accent-color: #4a78c2; }
 .pick span { display: flex; flex-direction: column; min-width: 0; }
 .pick small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.drawer.wide { width: min(720px, 100%); }
+.manual-row { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 10px; background: var(--panel2); color: #e6ebf5; cursor: pointer; }
+.manual-row small { color: var(--muted); }
+textarea.input { resize: vertical; font-family: inherit; line-height: 1.45; }
+.targets { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.target { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.target > span { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.target small { color: var(--muted); font-size: 11px; }
+.target.off { opacity: .55; }
+.target .btn { padding: 4px 8px; font-size: 12px; }
