@@ -1,4 +1,4 @@
-import type { AgentId, LeadStage, MeetingState, Settings, WhatsappStatus, WorldState } from '../types'
+import type { AgentId, LeadStage, MeetingOptions, MeetingState, Settings, WhatsappStatus, WorldState } from '../types'
 
 /**
  * Contrato entre a interface e "quem faz o trabalho".
@@ -16,7 +16,7 @@ export interface AgentBackend {
   sendMessage(agent: AgentId, text: string): void
   approve(approvalId: number): void
   requestChange(approvalId: number): void
-  startMeeting(kind: MeetingState['kind']): void
+  startMeeting(kind: MeetingState['kind'], opts?: MeetingOptions): void
   sayInMeeting(text: string): void
   endMeeting(): void
   /** Cadastra leads (um por linha: nome; nicho; cidade; instagram; site). Só no modo real. */

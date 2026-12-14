@@ -1,6 +1,6 @@
 import { AGENTS, AGENT_BY_ID, IDLE_CHATTER, SAMPLE_BUSINESSES, SAMPLE_CITIES } from '../data/agents'
 import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
-import type { AgentId, AgentRuntime, Approval, EventKind, Lead, MeetingState, Spot, WorldState } from '../types'
+import type { AgentId, AgentRuntime, Approval, EventKind, Lead, MeetingOptions, MeetingState, Spot, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 
 const WALK_SPEED = 48 // pixels lógicos por segundo
@@ -72,14 +72,17 @@ export class Simulator implements AgentBackend {
   approve(id: number) { this.resolve(id, true) }
   requestChange(id: number) { this.resolve(id, false) }
 
-  startMeeting(kind: MeetingState['kind']) {
+  startMeeting(kind: MeetingState['kind'], opts: MeetingOptions = {}) {
     if (this.s.meeting) return
-    this.s.meeting = { kind, startedAt: this.s.time, lines: [], speaking: null, decisions: [] }
-    ORDER.forEach((id, i) => {
+    const participants = opts.participants?.length ? opts.participants : [...ORDER]
+    const place = opts.place ?? 'reuniao'
+    this.s.meeting = { kind, participants, place, startedAt: this.s.time, lines: [], speaking: null, decisions: [] }
+    participants.forEach((id, k) => {
       const a = this.s.agents[id]
-      a.status = 'meeting'; a.now = 'Na reunião'; a.task = null
-      this.goTo(a, MEETING_SEATS[i])
+      a.status = 'meeting'; a.now = place === 'sala' ? 'Na sua sala' : 'Na reunião'; a.task = null
+      this.goTo(a, place === 'sala' ? RECEPTION_SPOTS[k % RECEPTION_SPOTS.length] : MEETING_SEATS[ORDER.indexOf(id)])
     })
+    if (opts.firstLine?.trim()) this.s.meeting.lines.push({ who: 'voce', text: opts.firstLine.trim() })
     this.emit('sofia', 'meeting', `Reunião ${kind === 'daily' ? 'daily' : kind === 'weekly' ? 'weekly' : 'livre'} começou`)
     this.meetingTimer = this.s.time + 4500
     this.notify()
@@ -89,13 +92,16 @@ export class Simulator implements AgentBackend {
     const m = this.s.meeting
     if (!m || !text.trim()) return
     m.lines.push({ who: 'voce', text: text.trim() })
-    this.later(1500, () => {
+    const everyone = /\b(todos|todas|cada um|cada uma|equipe|voc[eê]s)\b/i.test(text)
+    const lead = m.participants.includes('sofia') ? 'sofia' : m.participants[0]
+    const who = everyone ? m.participants : [lead]
+    who.forEach((id, k) => this.later(1500 + k * 1800, () => {
       if (!this.s.meeting) return
-      const reply = `Anotado: “${text.trim()}”. Vou transformar isso em tarefa para a equipe aprovar no fim.`
-      this.s.meeting.lines.push({ who: 'sofia', text: reply })
-      this.s.meeting.speaking = 'sofia'
-      this.s.meeting.decisions.push(text.trim())
-    })
+      const reply = k === 0 && !everyone ? `Anotado: “${text.trim()}”. Vou transformar isso em tarefa para a equipe aprovar no fim.` : `Entendido. Vou aplicar isso na minha parte.`
+      this.s.meeting.lines.push({ who: id, text: reply })
+      this.s.meeting.speaking = id
+    }))
+    m.decisions.push(text.trim())
     this.notify()
   }
 
@@ -104,7 +110,7 @@ export class Simulator implements AgentBackend {
     if (!m) return
     for (const d of m.decisions) this.addApproval('sofia', 'decision', 'Decisão da reunião', d)
     this.s.meeting = null
-    ORDER.forEach((id) => { const a = this.s.agents[id]; a.status = 'idle'; a.now = 'Voltando ao trabalho'; a.busyUntil = this.s.time + rand(300, 1500); this.goTo(a, AGENT_BY_ID[id].home) })
+    m.participants.forEach((id) => { const a = this.s.agents[id]; a.status = 'idle'; a.now = 'Voltando ao trabalho'; a.busyUntil = this.s.time + rand(300, 1500); this.goTo(a, AGENT_BY_ID[id].home) })
     this.emit('sofia', 'meeting', 'Reunião encerrada. Ata gerada e decisões enviadas para você.')
     this.notify()
   }
@@ -118,7 +124,7 @@ export class Simulator implements AgentBackend {
     this.pending = this.pending.filter((p) => { if (p.at <= now) { p.run(); return false } return true })
     for (const id of ORDER) this.move(this.s.agents[id], dt)
     if (this.s.meeting) this.runMeeting()
-    else for (const id of ORDER) this.think(this.s.agents[id])
+    for (const id of ORDER) if (!this.s.meeting?.participants.includes(id)) this.think(this.s.agents[id])
     this.notify()
   }
 
@@ -282,11 +288,15 @@ export class Simulator implements AgentBackend {
       ['duda', 'O template novo está deixando as páginas prontas mais rápido.'],
       ['sofia', 'Resumo: focar em clínicas e salões e mandar a página na primeira mensagem. Vou deixar para sua aprovação.'],
     ]
+    const mine = m.place === 'sala'
+      ? [[m.participants[0], 'Oi! Cheguei. Em que posso ajudar?'] as [AgentId, string]]
+      : script.filter(([who], i) => m.participants.includes(who) && (i < script.length - 1 || m.participants.length === ORDER.length))
+    if (m.lines.some((l) => l.who === 'voce') && m.lines.filter((l) => l.who !== 'voce').length === 0 && m.place === 'sala') return
     const n = m.lines.filter((l) => l.who !== 'voce').length
-    if (n < script.length) {
-      const [who, text] = script[n]
+    if (n < mine.length) {
+      const [who, text] = mine[n]
       m.lines.push({ who, text }); m.speaking = who
-      if (n === script.length - 1) m.decisions.push('Focar em clínicas e salões esta semana', 'Mandar a página de exemplo já na primeira mensagem')
+      if (n === script.length - 1 && mine.length === script.length) m.decisions.push('Focar em clínicas e salões esta semana', 'Mandar a página de exemplo já na primeira mensagem')
       this.meetingTimer = this.s.time + 4800
     } else m.speaking = null
   }

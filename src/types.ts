@@ -94,10 +94,21 @@ export interface MeetingLine { who: AgentId | 'voce'; text: string }
 
 export interface MeetingState {
   kind: 'daily' | 'weekly' | 'livre'
+  /** Quem foi chamado (todos, se a reunião for da equipe inteira). */
+  participants: AgentId[]
+  /** 'reuniao' = sala de reunião; 'sala' = sua sala (conversa com 1 a 3 pessoas). */
+  place: 'reuniao' | 'sala'
   startedAt: number
   lines: MeetingLine[]
   speaking: AgentId | null
   decisions: string[]
+}
+
+export interface MeetingOptions {
+  participants?: AgentId[]
+  place?: 'reuniao' | 'sala'
+  /** Primeira fala sua, já registrada ao abrir (ex.: o pedido feito no chat). */
+  firstLine?: string
 }
 
 export interface Toast { id: number; text: string; agent: AgentId }

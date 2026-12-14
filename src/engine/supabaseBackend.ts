@@ -1,12 +1,16 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { AGENTS, AGENT_BY_ID } from '../data/agents'
 import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
-import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingState, Settings, Spot, Status, WhatsappStatus, WorldState } from '../types'
+import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingOptions, MeetingState, Settings, Spot, Status, WhatsappStatus, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
 import { speak, speakChat } from './voice'
 
 const WALK_SPEED = 48
+const rand = (a: number, b: number) => a + Math.random() * (b - a)
+const pick = <T,>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)]
+const BREAK_LINES = ['☕ Pausa para um café', 'Vou pegar uma água', '🍪 Lanchinho rápido', 'Esticando as pernas', 'Papo rápido na copa']
+const DESK_LINES = ['De volta ao trabalho', 'Pensando nos próximos leads', 'Revisando minhas anotações', 'Organizando a fila', 'Bora!']
 const ORDER: AgentId[] = AGENTS.map((a) => a.id)
 const isAgent = (x: unknown): x is AgentId => typeof x === 'string' && (ORDER as string[]).includes(x)
 
@@ -17,7 +21,7 @@ interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; ti
 interface LeadDb { id: number; business: string; niche: string | null; city: string | null; phone: string | null; stage: LeadStage; last_reply: string | null; proposal: string | null; site_draft?: string | null; updated_at: string; rating: number | null; reviews: number | null; maps_url: string | null }
 const LEAD_COLS = 'id,business,niche,city,phone,stage,last_reply,proposal,updated_at,site_draft,rating,reviews,maps_url'
 interface MessageRow { id: number; agent_id: string; sender: 'voce' | 'agent'; text: string; created_at: string }
-interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null }
+interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null; participants: string[] | null; place: 'reuniao' | 'sala' | null }
 interface LineRow { id: number; meeting_id: number; speaker: string; text: string; created_at: string }
 
 // Etapas do funil: um lead que chegou numa etapa conta também nas anteriores.
@@ -58,7 +62,7 @@ export class SupabaseBackend implements AgentBackend {
       supabase.from('approvals').select('id,agent_id,kind,title,body,status,created_at,lead_id').eq('status', 'pending').order('created_at'),
       supabase.from('messages').select('id,agent_id,sender,text,created_at').order('created_at').limit(500),
       supabase.from('leads').select(LEAD_COLS).order('updated_at', { ascending: false }),
-      supabase.from('meetings').select('id,kind,started_at,ended_at').is('ended_at', null).order('started_at', { ascending: false }).limit(1),
+      supabase.from('meetings').select('id,kind,started_at,ended_at,participants,place').is('ended_at', null).order('started_at', { ascending: false }).limit(1),
     ])
     if (ag.error) throw ag.error
     if (!ag.data || ag.data.length === 0) return false
@@ -124,6 +128,7 @@ export class SupabaseBackend implements AgentBackend {
 
   step(dtMs: number) {
     this.s.time = Date.now()
+    this.runRoutine(this.s.time)
     for (const id of ORDER) {
       const a = this.s.agents[id]
       let budget = (WALK_SPEED * dtMs) / 1000
@@ -160,14 +165,19 @@ export class SupabaseBackend implements AgentBackend {
     })
   }
 
-  startMeeting(kind: MeetingState['kind']) {
+  startMeeting(kind: MeetingState['kind'], opts: MeetingOptions = {}) {
     if (this.s.meeting) return
-    this.s.meeting = { kind, startedAt: Date.now(), lines: [], speaking: null, decisions: [] }
-    this.sendEveryoneToMeeting()
+    const participants = opts.participants?.length ? ORDER.filter((id) => opts.participants!.includes(id)) : [...ORDER]
+    const place = opts.place ?? 'reuniao'
+    const first = opts.firstLine?.trim()
+    this.s.meeting = { kind, participants, place, startedAt: Date.now(), lines: first ? [{ who: 'voce', text: first }] : [], speaking: null, decisions: [] }
+    this.sendParticipants()
     this.notify()
-    void supabase.from('meetings').insert({ kind }).select('id').single().then((r) => {
+    const all = participants.length === ORDER.length
+    void supabase.from('meetings').insert({ kind, participants: all ? null : participants, place }).select('id').single().then(async (r) => {
       if (r.error) return this.fail('Não consegui abrir a reunião', r.error.message)
       this.meetingId = (r.data as { id: number }).id
+      if (first) await supabase.from('meeting_lines').insert({ meeting_id: this.meetingId, speaker: 'voce', text: first })
       this.kick()
     })
   }
@@ -182,7 +192,7 @@ export class SupabaseBackend implements AgentBackend {
     const id = this.meetingId
     this.s.meeting = null
     this.meetingId = null
-    for (const a of Object.values(this.s.agents)) this.placeFor(a)
+    for (const a of Object.values(this.s.agents)) { this.backToDesk(a); this.placeFor(a) }
     this.notify()
     if (id) void supabase.from('meetings').update({ ended_at: new Date().toISOString() }).eq('id', id).then(() => this.kick())
   }
@@ -195,7 +205,7 @@ export class SupabaseBackend implements AgentBackend {
     a.status = r.status; a.now = r.now || 'Sem tarefa no momento'
     a.tokens = Number(r.tokens) || 0; a.calls = r.calls || 0; a.cost = Number(r.cost_usd) || 0
     if (initial) { const spot = this.spotFor(a); a.pos = { x: spot.x, y: spot.y }; a.room = spot.room; a.path = [] }
-    else if (changed && !this.s.meeting) this.placeFor(a)
+    else if (changed && !this.inMeeting(a.id)) this.placeFor(a)
   }
 
   private onEvent(r: EventRow) {
@@ -219,7 +229,7 @@ export class SupabaseBackend implements AgentBackend {
 
   private async onMeeting(r: MeetingRow) {
     if (!r) return
-    if (r.ended_at) { if (this.meetingId === r.id || this.s.meeting) { this.s.meeting = null; this.meetingId = null; for (const a of Object.values(this.s.agents)) this.placeFor(a) } }
+    if (r.ended_at) { if (this.meetingId === r.id || this.s.meeting) { this.s.meeting = null; this.meetingId = null; for (const a of Object.values(this.s.agents)) { this.backToDesk(a); this.placeFor(a) } } }
     else if (!this.meetingId) await this.loadMeeting(r)
     this.notify()
   }
@@ -236,13 +246,15 @@ export class SupabaseBackend implements AgentBackend {
 
   private async loadMeeting(m: MeetingRow) {
     this.meetingId = m.id
-    this.s.meeting = { kind: m.kind, startedAt: Date.parse(m.started_at), lines: [], speaking: null, decisions: [] }
+    const participants = m.participants?.length ? ORDER.filter((id) => m.participants!.includes(id)) : [...ORDER]
+    const meeting: MeetingState = { kind: m.kind, participants, place: m.place ?? 'reuniao', startedAt: Date.parse(m.started_at), lines: [], speaking: null, decisions: [] }
+    this.s.meeting = meeting
     const r = await supabase.from('meeting_lines').select('speaker,text').eq('meeting_id', m.id).order('created_at')
     for (const l of (r.data ?? []) as { speaker: string; text: string }[]) {
       const who = l.speaker === 'voce' ? 'voce' : isAgent(l.speaker) ? l.speaker : null
-      if (who) this.s.meeting.lines.push({ who, text: l.text })
+      if (who) meeting.lines.push({ who, text: l.text })
     }
-    this.sendEveryoneToMeeting()
+    this.sendParticipants()
   }
 
   private async refreshFunnel() {
@@ -305,21 +317,59 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   // ---------- Onde cada personagem fica ----------
+  private inMeeting(id: AgentId) { return !!this.s.meeting?.participants.includes(id) }
+
   private spotFor(a: AgentRuntime): Spot {
     const i = ORDER.indexOf(a.id)
-    if (this.s.meeting) return MEETING_SEATS[i]
-    if (a.status === 'working') return AGENT_BY_ID[a.id].home
-    if (a.status === 'waiting') {
-      const waiting = ORDER.filter((id) => this.s.agents[id].status === 'waiting')
+    const m = this.s.meeting
+    if (m && m.participants.includes(a.id)) {
+      return m.place === 'sala' ? RECEPTION_SPOTS[m.participants.indexOf(a.id) % RECEPTION_SPOTS.length] : MEETING_SEATS[i]
+    }
+    const home = AGENT_BY_ID[a.id].home
+    if (a.status === 'working') return home
+    // Esperando sua aprovação: vai até a sua sala (se você não estiver conversando com alguém lá)
+    if (a.status === 'waiting' && m?.place !== 'sala') {
+      const waiting = ORDER.filter((id) => this.s.agents[id].status === 'waiting' && !this.inMeeting(id))
       return RECEPTION_SPOTS[Math.max(0, waiting.indexOf(a.id)) % RECEPTION_SPOTS.length]
     }
-    if (a.status === 'meeting') return MEETING_SEATS[i]
-    return LOUNGE_SPOTS[i % LOUNGE_SPOTS.length]
+    // Sem tarefa: fica na própria mesa pensando; de vez em quando faz uma pausa na copa
+    const r = this.routine[a.id]
+    if (r && r.breakUntil > Date.now()) return LOUNGE_SPOTS[i % LOUNGE_SPOTS.length]
+    return home
   }
 
   private placeFor(a: AgentRuntime) { a.path = planPath(a.pos, a.room, this.spotFor(a)) }
 
-  private sendEveryoneToMeeting() { ORDER.forEach((id, i) => { const a = this.s.agents[id]; a.path = planPath(a.pos, a.room, MEETING_SEATS[i]) }) }
+  private sendParticipants() { for (const id of this.s.meeting?.participants ?? []) this.placeFor(this.s.agents[id]) }
+
+  // ---------- Rotina: mesa, pausas na copa, volta ao trabalho ----------
+  private routine = Object.fromEntries(ORDER.map((id) => [id, { breakUntil: 0, nextBreakAt: Date.now() + rand(15, 120) * 1000, onBreak: false }])) as Record<AgentId, { breakUntil: number; nextBreakAt: number; onBreak: boolean }>
+
+  private backToDesk(a: AgentRuntime) {
+    const r = this.routine[a.id]
+    r.breakUntil = 0; r.onBreak = false; r.nextBreakAt = Date.now() + rand(60, 180) * 1000
+  }
+
+  private runRoutine(now: number) {
+    for (const id of ORDER) {
+      const a = this.s.agents[id]
+      const r = this.routine[id]
+      if (this.inMeeting(id) || a.status !== 'idle') { if (r.onBreak) this.backToDesk(a); continue }
+      if (!r.onBreak && now >= r.nextBreakAt) {
+        r.onBreak = true
+        r.breakUntil = now + rand(20, 45) * 1000
+        this.placeFor(a)
+        this.say(a, pick(BREAK_LINES))
+      } else if (r.onBreak && now >= r.breakUntil) {
+        r.onBreak = false
+        r.nextBreakAt = now + rand(60, 180) * 1000
+        this.placeFor(a)
+        this.say(a, pick(DESK_LINES))
+      }
+    }
+  }
+
+  private say(a: AgentRuntime, text: string) { a.bubble = text; a.bubbleUntil = Date.now() + 3500 }
 
   // ---------- Conversões ----------
   private toEvent(r: EventRow) {

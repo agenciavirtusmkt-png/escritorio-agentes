@@ -13,7 +13,8 @@ function Scene() {
   const w = useWorldFrame()
   const ref = useRef<HTMLCanvasElement>(null)
   const m = w.meeting
-  const present = new Set<AgentId>(SEATS.map((s) => s[0]).filter((id) => w.agents[id].path.length === 0 && w.agents[id].status === 'meeting'))
+  const invited = new Set<AgentId>(m?.participants ?? [])
+  const present = new Set<AgentId>(SEATS.map((s) => s[0]).filter((id) => invited.has(id) && w.agents[id].path.length === 0))
   const voice = useVoice()
   const speaking = backend.mode === 'live' ? (voice.speaking ?? m?.speaking ?? null) : (m?.speaking ?? null)
   const lastLine = m?.lines.filter((l) => l.who === speaking).slice(-1)[0]?.text
@@ -24,7 +25,7 @@ function Scene() {
   })
   return (
     <div className="meet-scene">
-      <canvas ref={ref} width={MEETING_W} height={MEETING_H} role="img" aria-label="Sala de reunião com os agentes em volta da mesa" />
+      <canvas ref={ref} width={MEETING_W} height={MEETING_H} role="img" aria-label={m?.place === 'sala' ? 'Sua sala, com quem você chamou' : 'Sala de reunião com os agentes em volta da mesa'} />
       {SEATS.map(([id, x, y]) => {
         if (!present.has(id)) return null
         const sp = id === speaking
@@ -39,7 +40,7 @@ function Scene() {
         )
       })}
       <div className="tag" style={{ left: px(YOUR_SEAT.x), top: py(YOUR_SEAT.y - 2), borderColor: '#7cc4ff', cursor: 'default' }}>Você</div>
-      {present.size < SEATS.length && <div className="bubble" style={{ left: '50%', top: '96%' }}>Chegando na sala… ({present.size} de {SEATS.length})</div>}
+      {present.size < invited.size && <div className="bubble" style={{ left: '50%', top: '96%' }}>Chegando… ({present.size} de {invited.size})</div>}
     </div>
   )
 }
@@ -57,8 +58,10 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
     <div className="main">
       <div className="left">
         <div className="row" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <h2 className="px" style={{ margin: 0, fontSize: 12 }}>Sala de reunião</h2>
-          <div className="chips">{(['daily', 'weekly', 'livre'] as const).map((k) => <span key={k} className={`chip${m.kind === k ? ' on' : ''}`}>{k === 'daily' ? 'Daily' : k === 'weekly' ? 'Weekly' : 'Reunião livre'}</span>)}</div>
+          <h2 className="px" style={{ margin: 0, fontSize: 12 }}>{m.place === 'sala' ? 'Sua sala' : 'Sala de reunião'}</h2>
+          {m.place === 'sala' || m.participants.length < 6
+            ? <span className="chip on">Com {m.participants.map((id) => AGENT_BY_ID[id].name).join(', ')}</span>
+            : <div className="chips">{(['daily', 'weekly', 'livre'] as const).map((k) => <span key={k} className={`chip${m.kind === k ? ' on' : ''}`}>{k === 'daily' ? 'Daily' : k === 'weekly' ? 'Weekly' : 'Reunião livre'}</span>)}</div>}
           {backend.mode === 'live' && <VoiceToggle />}
           <span className="hint" style={{ marginLeft: 'auto' }}>Duração {String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>
         </div>
@@ -68,16 +71,16 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
             ? <PushToTalk onText={(t) => backend.sayInMeeting(t)} />
             : <button type="button" className="btn btn-green" disabled title="Disponível no modo ao vivo">Segure para falar (ao vivo)</button>}
           <label htmlFor="fala" className="sr">Escrever para a reunião</label>
-          <input id="fala" className="input" style={{ flex: '1 1 240px' }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Escreva para todos…" />
+          <input id="fala" className="input" style={{ flex: '1 1 240px' }} value={text} onChange={(e) => setText(e.target.value)} placeholder={m.participants.length === 1 ? `Escreva para ${AGENT_BY_ID[m.participants[0]].name}…` : 'Escreva para todos…'} />
           <button type="submit" className="btn btn-blue" disabled={!text.trim()}>Enviar</button>
-          <button type="button" className="btn btn-danger" onClick={end}>Encerrar e gerar ata</button>
+          <button type="button" className="btn btn-danger" onClick={end}>{m.place === 'sala' ? 'Encerrar conversa' : 'Encerrar e gerar ata'}</button>
         </form>
       </div>
       <aside className="side">
         <div>
           <div className="px label">Transcrição ao vivo</div>
           <div className="transcript" ref={list}>
-            {m.lines.length === 0 && <div className="hint">{backend.mode === 'live' ? 'A Sofia vai abrir a reunião em instantes…' : 'A equipe está chegando na sala…'}</div>}
+            {m.lines.length === 0 && <div className="hint">{m.place === 'sala' ? `${m.participants.map((id) => AGENT_BY_ID[id].name).join(' e ')} ${m.participants.length > 1 ? 'estão' : 'está'} a caminho da sua sala…` : backend.mode === 'live' ? 'A reunião começa em instantes…' : 'A equipe está chegando na sala…'}</div>}
             {m.lines.map((l, i) => (
               <div key={i}><b style={{ color: l.who === 'voce' ? '#7cc4ff' : AGENT_BY_ID[l.who].color }}>{l.who === 'voce' ? 'Você' : AGENT_BY_ID[l.who].name}:</b> {l.text}</div>
             ))}
@@ -85,7 +88,7 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         </div>
         <div className="approval">
           <h4>Decisões desta reunião</h4>
-          {backend.mode === 'live' ? <p>Depois da rodada de abertura, escreva suas orientações. Ao encerrar, a Sofia escreve a ata e as decisões vão para a sua aprovação. Decisões aprovadas passam a guiar a equipe.</p> : m.decisions.length === 0 ? <p>Nenhuma ainda. Ao encerrar, as decisões vão para a sua fila de aprovações.</p> : m.decisions.map((d, i) => <p key={i}>• {d}</p>)}
+          {backend.mode === 'live' ? <p>Fale ou escreva suas orientações. Se pedir que todos confirmem, cada participante responde. Ao encerrar, a Sofia escreve a ata e as decisões vão para a sua aprovação. Decisões aprovadas passam a guiar a equipe.</p> : m.decisions.length === 0 ? <p>Nenhuma ainda. Ao encerrar, as decisões vão para a sua fila de aprovações.</p> : m.decisions.map((d, i) => <p key={i}>• {d}</p>)}
         </div>
       </aside>
     </div>

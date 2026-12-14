@@ -80,7 +80,7 @@ async function instructions(db: Db, key: string) {
   await setAgent(db, task.agent_id, 'working', 'Lendo sua mensagem')
   const { data: history } = await db.from('messages').select('sender,text').eq('agent_id', task.agent_id).order('created_at', { ascending: false }).limit(10)
   const chat = (history ?? []).reverse().map((m) => `${m.sender === 'voce' ? 'Dono' : 'Você'}: ${m.text}`).join('\n')
-  const r = await llm(key, `${PERSONAS[task.agent_id]} ${BASE_RULES} Responda ao dono em até 3 frases, confirmando o que vai fazer.${await guidance(db, task.agent_id)}`, `Fatos do escritório agora (use só isto para falar do andamento):\n${await officeFacts(db)}\n\nConversa recente:\n${chat}\n\nResponda à última mensagem do dono.`)
+  const r = await llm(key, `${PERSONAS[task.agent_id]} ${BASE_RULES} Responda ao dono em até 3 frases, confirmando o que vai fazer. Você trabalha num escritório virtual: se o dono te chamar para a sala dele ou para uma reunião, diga que já está indo (o escritório leva você até lá); nunca diga que não pode ir.${await guidance(db, task.agent_id)}`, `Fatos do escritório agora (use só isto para falar do andamento):\n${await officeFacts(db)}\n\nConversa recente:\n${chat}\n\nResponda à última mensagem do dono.`)
   await db.from('messages').insert({ agent_id: task.agent_id, sender: 'agent', text: r.text })
   // Pedido de busca feito direto ao Rafa no chat vira busca de verdade
   const said = String(task.input?.text ?? '')
@@ -499,37 +499,66 @@ async function draftSite(db: Db, key: string, lead: Record<string, any>, redo = 
 const MEETING_ORDER = ['sofia', 'rafa', 'bia', 'leo', 'carla', 'duda']
 const NAMES: Record<string, string> = { sofia: 'Sofia', rafa: 'Rafa', bia: 'Bia', leo: 'Léo', carla: 'Carla', duda: 'Duda', voce: 'Dono' }
 
-/** Na reunião aberta: cada agente faz sua fala de abertura e depois respondem ao que você disser. */
+/**
+ * Na reunião aberta (só com quem foi chamado): rodada de abertura e depois respostas ao dono.
+ * Quando o dono pede algo a todos ("todos confirmem"), cada participante responde, um de cada vez.
+ */
 async function meeting(db: Db, key: string) {
-  const { data: m } = await db.from('meetings').select('id,kind').is('ended_at', null).order('started_at', { ascending: false }).limit(1).maybeSingle()
+  const { data: m } = await db.from('meetings').select('id,kind,participants,place,pending,turn').is('ended_at', null).order('started_at', { ascending: false }).limit(1).maybeSingle()
   if (!m) return null
+  const people: string[] = (m.participants?.length ? m.participants : MEETING_ORDER).filter((id: string) => MEETING_ORDER.includes(id))
   const { data: lines } = await db.from('meeting_lines').select('speaker,text').eq('meeting_id', m.id).order('created_at')
   const all = lines ?? []
-  if (all.length >= 40) return null
-  const agentLines = all.filter((l) => l.speaker !== 'voce').length
+  if (all.length >= 80) return null
   const transcript = all.map((l) => `${NAMES[l.speaker] ?? l.speaker}: ${l.text}`).join('\n') || '(ninguém falou ainda)'
-  const facts = await officeFacts(db)
-  const kindLabel = m.kind === 'weekly' ? 'weekly (balanço da semana e estratégia)' : m.kind === 'livre' ? 'reunião livre' : 'daily (rápida: ontem, hoje, travas)'
+  const last = all[all.length - 1]
+  const ownerSpoke = all.some((l) => l.speaker === 'voce')
+  const solo = m.place === 'sala'
+  let pending: string[] = (m.pending ?? []).filter((id: string) => people.includes(id))
 
   let speaker: string | null = null
   let task = ''
-  if (agentLines < MEETING_ORDER.length) {
-    speaker = MEETING_ORDER[agentLines]
-    task = speaker === 'sofia'
-      ? 'Abra a reunião: cumprimente o dono e resuma os números do escritório em 2 frases. Depois passe a palavra para o Rafa.'
-      : 'É a sua vez na rodada de abertura: diga em até 2 frases o que você fez, o que vai fazer e se algo está travando você. Use só os fatos abaixo.'
-  } else if (all.length && all[all.length - 1].speaker === 'voce') {
-    const pickR = await llm(key, `Você coordena uma reunião de agentes. Escolha quem deve responder à última fala do dono. Responda só com JSON: {"quem": "sofia|rafa|bia|leo|carla|duda"}. Se o dono citar alguém pelo nome, escolha essa pessoa; se for geral, escolha sofia.`, transcript, true)
-    await spend(db, 'sofia', pickR)
-    const quem = parse<{ quem?: string }>(pickR.text).quem
-    speaker = quem && MEETING_ORDER.includes(quem) ? quem : 'sofia'
-    task = 'Responda à última fala do dono em até 3 frases, de forma prática. Se ele deu uma orientação, confirme como vai aplicar.'
+  if (last?.speaker === 'voce') {
+    // O dono acabou de falar: decide quem responde (um, alguns ou todos)
+    let quem: string[] = people.length === 1 ? people : []
+    if (!quem.length) {
+      const pickR = await llm(key, `Você coordena uma reunião. Participantes: ${people.join(', ')}. Decida quem deve responder à última fala do dono. Responda só com JSON: {"quem": ["id", ...]}, usando só ids da lista. Se o dono pedir que todos/cada um respondam, confirmem, opinem ou digam algo, ou falar com a equipe toda esperando retorno, liste TODOS os participantes. Se citar nomes, liste essas pessoas. Se for geral sem pedir retorno de todos, escolha uma pessoa (sofia, se estiver na lista).`, transcript, true, 150)
+      await spend(db, 'sofia', pickR)
+      const raw = parse<{ quem?: string[] | string }>(pickR.text).quem
+      quem = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((id) => people.includes(id))
+      if (!quem.length) quem = [people.includes('sofia') ? 'sofia' : people[0]]
+    }
+    pending = quem
+  } else if (!pending.length && !ownerSpoke) {
+    // Rodada de abertura: cada participante fala uma vez (na sua sala, só um cumprimento)
+    const spoke = new Set(all.map((l) => l.speaker))
+    const next = people.find((id) => !spoke.has(id))
+    if (next) pending = [next]
   }
-  if (!speaker) return null
+  if (!pending.length) return null
+  speaker = pending[0]
+  const rest = pending.slice(1)
 
-  await setAgent(db, speaker, 'meeting', 'Falando na reunião')
-  const r = await llm(key, `${PERSONAS[speaker]} ${BASE_RULES} Você está numa ${kindLabel} com o dono e a equipe. Fale em primeira pessoa, como numa conversa, sem listas.${await guidance(db, speaker)}`,
-    `Fatos do escritório agora:\n${facts}\n\nTranscrição até aqui:\n${transcript}\n\nSua tarefa: ${task}`)
+  // Reserva a vez: se outra rodada já falou, não repete a fala
+  const { data: mine } = await db.from('meetings').update({ pending: rest, turn: (m.turn ?? 0) + 1 }).eq('id', m.id).eq('turn', m.turn ?? 0).select('id')
+  if (!mine?.length) return 'reunião: vez já reservada'
+
+  if (last?.speaker === 'voce' || ownerSpoke) {
+    const many = pending.length > 1 || all.slice(-6).some((l) => l.speaker !== 'voce' && l.speaker !== speaker)
+    task = `Responda à última fala do dono em até ${solo ? 4 : 3} frases, de forma prática. Se ele deu uma orientação ou pediu confirmação, confirme com suas palavras o que entendeu e como vai aplicar na sua área.${many ? ' Não repita o que os colegas acabaram de dizer.' : ''}`
+  } else if (solo) {
+    task = 'O dono chamou você na sala dele. Cumprimente em 1 frase curta, diga em poucas palavras no que está trabalhando e pergunte o que ele precisa.'
+  } else if (speaker === people[0] && speaker === 'sofia') {
+    task = `Abra a reunião: cumprimente o dono e resuma os números do escritório em 2 frases. Depois passe a palavra para ${NAMES[people[1]] ?? 'a equipe'}.`
+  } else {
+    task = 'É a sua vez na rodada de abertura: diga em até 2 frases o que você fez, o que vai fazer e se algo está travando você. Use só os fatos abaixo.'
+  }
+
+  const kindLabel = solo ? 'conversa na sala do dono' : m.kind === 'weekly' ? 'weekly (balanço da semana e estratégia)' : m.kind === 'livre' ? 'reunião' : 'daily (rápida: ontem, hoje, travas)'
+  const who = people.length > 1 ? ` Estão na reunião: ${people.map((id) => NAMES[id]).join(', ')}.` : ' Só você e o dono estão na conversa.'
+  await setAgent(db, speaker, 'meeting', solo ? 'Na sala do dono' : 'Falando na reunião')
+  const r = await llm(key, `${PERSONAS[speaker]} ${BASE_RULES} Você está numa ${kindLabel} com o dono.${who} Fale em primeira pessoa, como numa conversa, sem listas.${await guidance(db, speaker)}`,
+    `Fatos do escritório agora:\n${await officeFacts(db)}\n\nTranscrição até aqui:\n${transcript}\n\nSua tarefa: ${task}`)
   await db.from('meeting_lines').insert({ meeting_id: m.id, speaker, text: r.text })
   await spend(db, speaker, r)
   return `reunião: fala de ${speaker}`

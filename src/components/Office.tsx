@@ -74,7 +74,7 @@ export function Toasts() {
   )
 }
 
-export function Office({ selected, onSelect }: { selected: AgentId; onSelect: (id: AgentId) => void }) {
+export function Office({ selected, onSelect, onCall }: { selected: AgentId; onSelect: (id: AgentId) => void; onCall: (id: AgentId, firstLine?: string) => void }) {
   return (
     <div className="main">
       <div className="left">
@@ -85,7 +85,7 @@ export function Office({ selected, onSelect }: { selected: AgentId; onSelect: (i
           ? 'Dados reais do Supabase, em tempo real. Os agentes começam a trabalhar sozinhos quando a IA for ligada.'
           : 'Demonstração: agentes simulados. Clique no nome de um agente para ver o painel dele. Aprove as mensagens e propostas para o funil andar.'}</div>
       </div>
-      <AgentPanel id={selected} />
+      <AgentPanel id={selected} onCall={onCall} />
     </div>
   )
 }

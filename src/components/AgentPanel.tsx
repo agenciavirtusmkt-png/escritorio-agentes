@@ -32,7 +32,10 @@ export function Avatar({ id }: { id: AgentId }) {
   return <canvas ref={ref} width={16} height={16} className="avatar" aria-hidden="true" />
 }
 
-export function AgentPanel({ id }: { id: AgentId }) {
+/** Pedido no chat para vir até a sua sala (ex.: "Rafa, vem na minha sala"). */
+const CALL_TO_ROOM = /\b(vem|venha|vir|passa|passe|chega|chegue|aparece|apare[çc]a|chamo|chamando)\b[^.?!]{0,30}\b(minha sala|aqui|sala)\b|\bminha sala\b/i
+
+export function AgentPanel({ id, onCall }: { id: AgentId; onCall: (id: AgentId, firstLine?: string) => void }) {
   const world = useWorld()
   const [text, setText] = useState('')
   const a = world.agents[id]
@@ -44,7 +47,15 @@ export function AgentPanel({ id }: { id: AgentId }) {
   const msgs = useRef<HTMLDivElement>(null)
   useEffect(() => { msgs.current?.scrollTo(0, msgs.current.scrollHeight) }, [chat.length])
 
-  const send = () => { backend.sendMessage(id, text); setText('') }
+  const send = () => {
+    const t = text.trim()
+    if (!t) return
+    setText('')
+    // Chamou para a sala: abre a conversa na sua sala já com o seu pedido
+    if (!world.meeting && CALL_TO_ROOM.test(t)) { onCall(id, t); return }
+    backend.sendMessage(id, t)
+  }
+  const inMeeting = !!world.meeting?.participants.includes(id)
 
   return (
     <aside className="side" aria-label={`Painel de ${def.name}`}>
@@ -56,6 +67,10 @@ export function AgentPanel({ id }: { id: AgentId }) {
           <span className="pill" style={{ background: st.bg, color: st.fg }}><i style={{ background: st.dot }} />{st.label}</span>
         </div>
       </div>
+      <button type="button" className="btn btn-blue" disabled={!!world.meeting} onClick={() => onCall(id)}
+        title={world.meeting ? (inMeeting ? `${def.name} já está numa conversa com você` : 'Termine a reunião atual antes de chamar alguém') : `Chamar ${def.name} para conversar na sua sala`}>
+        {inMeeting ? `${def.name} está com você` : `Chamar ${def.name} para minha sala`}
+      </button>
 
       <div className="box">
         <div className="px label" style={{ marginBottom: 8 }}>Agora</div>
