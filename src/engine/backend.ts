@@ -1,4 +1,4 @@
-import type { AgentId, MeetingState, WorldState } from '../types'
+import type { AgentId, LeadStage, MeetingState, Settings, WorldState } from '../types'
 
 /**
  * Contrato entre a interface e "quem faz o trabalho".
@@ -21,6 +21,11 @@ export interface AgentBackend {
   endMeeting(): void
   /** Cadastra leads (um por linha: nome; nicho; cidade; instagram; site). Só no modo real. */
   addLeads(text: string): Promise<number>
+  /** Move um lead de etapa (ex.: o cliente respondeu no seu WhatsApp). Só no modo real. */
+  setLeadStage(id: number, stage: LeadStage, extra?: { lastReply?: string; phone?: string }): Promise<boolean>
+  /** HTML do rascunho de site feito pela Duda. */
+  getSiteDraft(leadId: number): Promise<string>
+  saveSettings(s: Settings): Promise<boolean>
   setSpeed(speed: number): void
   togglePause(): void
 }

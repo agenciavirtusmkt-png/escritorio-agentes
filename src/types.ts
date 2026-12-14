@@ -67,7 +67,8 @@ export interface AgentEvent {
 export interface Approval {
   id: number
   agent: AgentId
-  kind: 'message' | 'price' | 'decision'
+  kind: 'message' | 'price' | 'decision' | 'site'
+  leadId?: number
   title: string
   body: string
   lead?: Lead
@@ -113,4 +114,24 @@ export interface WorldState {
   leadQueue: Record<AgentId, Lead[]>
   meeting: MeetingState | null
   toasts: Toast[]
+  leads: LeadRow[]
+  settings: Settings | null
 }
+
+export type LeadStage = 'prospected' | 'qualified' | 'discarded' | 'contacted' | 'replied' | 'meeting' | 'proposal' | 'sold' | 'lost' | 'delivered'
+
+/** Lead como aparece na tela de leads (modo ao vivo). */
+export interface LeadRow {
+  id: number
+  business: string
+  niche: string | null
+  city: string | null
+  phone: string | null
+  stage: LeadStage
+  lastReply: string | null
+  proposal: string | null
+  hasSite: boolean
+  updatedAt: number
+}
+
+export interface Settings { agencyName: string; offer: string; price: string; deliveryDays: number }

@@ -1,7 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { AGENTS, AGENT_BY_ID } from '../data/agents'
 import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/office'
-import type { AgentId, AgentRuntime, Approval, EventKind, MeetingState, Spot, Status, WorldState } from '../types'
+import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingState, Settings, Spot, Status, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
 import { speak } from './voice'
@@ -13,7 +13,9 @@ const isAgent = (x: unknown): x is AgentId => typeof x === 'string' && (ORDER as
 // Formato das linhas do banco
 interface AgentRow { id: string; status: Status; now: string; tokens: number; calls: number; cost_usd: number | string }
 interface EventRow { id: number; agent_id: string | null; kind: EventKind | 'error'; text: string; created_at: string }
-interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; title: string; body: string; status: string; created_at: string }
+interface ApprovalRow { id: number; agent_id: string; kind: Approval['kind']; title: string; body: string; status: string; created_at: string; lead_id: number | null }
+interface LeadDb { id: number; business: string; niche: string | null; city: string | null; phone: string | null; stage: LeadStage; last_reply: string | null; proposal: string | null; has_site?: boolean; site_draft?: string | null; updated_at: string }
+const LEAD_COLS = 'id,business,niche,city,phone,stage,last_reply,proposal,updated_at,site_draft'
 interface MessageRow { id: number; agent_id: string; sender: 'voce' | 'agent'; text: string; created_at: string }
 interface MeetingRow { id: number; kind: MeetingState['kind']; started_at: string; ended_at: string | null }
 interface LineRow { id: number; meeting_id: number; speaker: string; text: string; created_at: string }
@@ -44,7 +46,7 @@ export class SupabaseBackend implements AgentBackend {
       chats: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['chats'],
       funnel: { prospected: 0, contacted: 0, replied: 0, meetings: 0, proposals: 0, sales: 0 },
       leadQueue: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['leadQueue'],
-      meeting: null, toasts: [],
+      meeting: null, toasts: [], leads: [], settings: null,
     }
   }
 
@@ -53,9 +55,9 @@ export class SupabaseBackend implements AgentBackend {
     const [ag, ev, ap, ms, ld, mt] = await Promise.all([
       supabase.from('agents').select('id,status,now,tokens,calls,cost_usd'),
       supabase.from('events').select('id,agent_id,kind,text,created_at').order('created_at', { ascending: false }).limit(200),
-      supabase.from('approvals').select('id,agent_id,kind,title,body,status,created_at').eq('status', 'pending').order('created_at'),
+      supabase.from('approvals').select('id,agent_id,kind,title,body,status,created_at,lead_id').eq('status', 'pending').order('created_at'),
       supabase.from('messages').select('id,agent_id,sender,text,created_at').order('created_at').limit(500),
-      supabase.from('leads').select('stage'),
+      supabase.from('leads').select(LEAD_COLS).order('updated_at', { ascending: false }),
       supabase.from('meetings').select('id,kind,started_at,ended_at').is('ended_at', null).order('started_at', { ascending: false }).limit(1),
     ])
     if (ag.error) throw ag.error
@@ -64,7 +66,8 @@ export class SupabaseBackend implements AgentBackend {
     this.s.events = ((ev.data ?? []) as EventRow[]).map((r) => this.toEvent(r))
     this.s.approvals = ((ap.data ?? []) as ApprovalRow[]).map((r) => this.toApproval(r))
     for (const r of (ms.data ?? []) as MessageRow[]) this.pushMessage(r)
-    this.computeFunnel(((ld.data ?? []) as { stage: string }[]).map((x) => x.stage))
+    this.setLeads((ld.data ?? []) as LeadDb[])
+    await this.loadSettings()
     const open = (mt.data ?? [])[0] as MeetingRow | undefined
     if (open) await this.loadMeeting(open)
 
@@ -243,8 +246,42 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   private async refreshFunnel() {
-    const r = await supabase.from('leads').select('stage')
-    if (!r.error) { this.computeFunnel(((r.data ?? []) as { stage: string }[]).map((x) => x.stage)); this.notify() }
+    const r = await supabase.from('leads').select(LEAD_COLS).order('updated_at', { ascending: false })
+    if (!r.error) { this.setLeads((r.data ?? []) as LeadDb[]); this.notify() }
+  }
+
+  private setLeads(rows: LeadDb[]) {
+    this.s.leads = rows.map((l): LeadRow => ({ id: l.id, business: l.business, niche: l.niche, city: l.city, phone: l.phone, stage: l.stage, lastReply: l.last_reply, proposal: l.proposal, hasSite: !!l.site_draft, updatedAt: Date.parse(l.updated_at) }))
+    this.computeFunnel(rows.map((x) => x.stage))
+  }
+
+  private async loadSettings() {
+    const r = await supabase.from('settings').select('agency_name,offer,price,delivery_days').eq('id', 1).maybeSingle()
+    if (r.data) this.s.settings = { agencyName: r.data.agency_name, offer: r.data.offer, price: r.data.price, deliveryDays: r.data.delivery_days }
+  }
+
+  async setLeadStage(id: number, stage: LeadStage, extra?: { lastReply?: string; phone?: string }) {
+    const patch: Record<string, unknown> = { stage }
+    if (extra?.lastReply !== undefined) patch.last_reply = extra.lastReply
+    if (extra?.phone !== undefined) patch.phone = extra.phone
+    const r = await supabase.from('leads').update(patch).eq('id', id)
+    if (r.error) { this.fail('Não consegui mover o lead', r.error.message); return false }
+    await this.refreshFunnel()
+    this.kick()
+    return true
+  }
+
+  async getSiteDraft(leadId: number) {
+    const r = await supabase.from('leads').select('site_draft').eq('id', leadId).maybeSingle()
+    return (r.data?.site_draft as string | null) ?? ''
+  }
+
+  async saveSettings(x: Settings) {
+    const r = await supabase.from('settings').update({ agency_name: x.agencyName, offer: x.offer, price: x.price, delivery_days: x.deliveryDays }).eq('id', 1)
+    if (r.error) { this.fail('Não consegui salvar as configurações', r.error.message); return false }
+    this.s.settings = { ...x }
+    this.notify()
+    return true
   }
 
   private computeFunnel(stages: string[]) {
@@ -278,7 +315,7 @@ export class SupabaseBackend implements AgentBackend {
   }
 
   private toApproval(r: ApprovalRow): Approval {
-    return { id: r.id, agent: isAgent(r.agent_id) ? r.agent_id : 'sofia', kind: r.kind, title: r.title, body: r.body, createdAt: Date.parse(r.created_at) }
+    return { id: r.id, agent: isAgent(r.agent_id) ? r.agent_id : 'sofia', kind: r.kind, title: r.title, body: r.body, leadId: r.lead_id ?? undefined, createdAt: Date.parse(r.created_at) }
   }
 
   private pushMessage(r: MessageRow) {

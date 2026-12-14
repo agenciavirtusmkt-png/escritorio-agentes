@@ -37,7 +37,7 @@ export class Simulator implements AgentBackend {
       chats: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['chats'],
       funnel: { prospected: 0, contacted: 0, replied: 0, meetings: 0, proposals: 0, sales: 0 },
       leadQueue: Object.fromEntries(ORDER.map((id) => [id, []])) as unknown as WorldState['leadQueue'],
-      meeting: null, toasts: [],
+      meeting: null, toasts: [], leads: [], settings: null,
     }
   }
 
@@ -47,6 +47,9 @@ export class Simulator implements AgentBackend {
   private notify() { this.listeners.forEach((f) => f()) }
 
   async addLeads() { return 0 }
+  async setLeadStage() { return false }
+  async getSiteDraft() { return '' }
+  async saveSettings() { return false }
   setSpeed(speed: number) { this.s.speed = speed; this.notify() }
   togglePause() { this.s.paused = !this.s.paused; this.notify() }
 

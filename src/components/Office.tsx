@@ -4,8 +4,9 @@ import type { AgentId } from '../types'
 import { AgentPanel, money } from './AgentPanel'
 import { ApprovalCard } from './ApprovalCard'
 import { OfficeMap } from './OfficeMap'
+import { LeadsPanel } from './LeadsPanel'
 
-export function Header({ onMeeting, onApprovals, onAccount }: { onMeeting: () => void; onApprovals: () => void; onAccount: () => void }) {
+export function Header({ onMeeting, onApprovals, onAccount, onSettings }: { onMeeting: () => void; onApprovals: () => void; onAccount: () => void; onSettings: () => void }) {
   const live = backend.mode === 'live'
   const w = useWorld()
   const agents = Object.values(w.agents)
@@ -28,6 +29,7 @@ export function Header({ onMeeting, onApprovals, onAccount }: { onMeeting: () =>
           {[1, 2, 4].map((s) => <button key={s} type="button" className={w.speed === s ? 'on' : ''} onClick={() => backend.setSpeed(s)}>{s}x</button>)}
         </div>}
         <button type="button" className="btn btn-green" onClick={onMeeting}>Chamar reunião</button>
+        {live && <button type="button" className="btn btn-ghost" onClick={onSettings}>Sua agência</button>}
         <button type="button" className="btn btn-ghost" onClick={onAccount}>{live ? 'Sair' : 'Entrar'}</button>
       </div>
     </header>
@@ -78,6 +80,7 @@ export function Office({ selected, onSelect }: { selected: AgentId; onSelect: (i
       <div className="left">
         <OfficeMap selected={selected} onSelect={onSelect} />
         <FunnelBar />
+        <LeadsPanel />
         <div className="hint">{backend.mode === 'live'
           ? 'Dados reais do Supabase, em tempo real. Os agentes começam a trabalhar sozinhos quando a IA for ligada.'
           : 'Demonstração: agentes simulados. Clique no nome de um agente para ver o painel dele. Aprove as mensagens e propostas para o funil andar.'}</div>

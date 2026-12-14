@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Login } from './components/Login'
+import { SettingsDialog } from './components/SettingsDialog'
 import { MeetingRoom } from './components/MeetingRoom'
 import { ApprovalsDrawer, Header, Office, Toasts } from './components/Office'
 import { Simulator } from './engine/simulator'
@@ -16,6 +17,7 @@ export default function App() {
   const [view, setView] = useState<'office' | 'meeting'>('office')
   const [selected, setSelected] = useState<AgentId>('rafa')
   const [drawer, setDrawer] = useState(false)
+  const [settings, setSettings] = useState(false)
   const live = useRef<SupabaseBackend | null>(null)
 
   useEffect(() => {
@@ -58,10 +60,12 @@ export default function App() {
       <Header
         onMeeting={openMeeting}
         onApprovals={() => setDrawer(true)}
+        onSettings={() => setSettings(true)}
         onAccount={() => { if (gate === 'live') void supabase.auth.signOut(); else setGate('signedOut') }}
       />
       {view === 'office' ? <Office selected={selected} onSelect={setSelected} /> : <MeetingRoom onLeave={() => setView('office')} />}
       {drawer && <ApprovalsDrawer onClose={() => setDrawer(false)} />}
+      {settings && <SettingsDialog onClose={() => setSettings(false)} />}
       <Toasts />
     </div>
   )

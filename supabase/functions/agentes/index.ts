@@ -49,7 +49,7 @@ Deno.serve(async (req) => {
   const done: string[] = []
   try {
     for (let i = 0; i < MAX_JOBS; i++) {
-      const job = (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey))
+      const job = (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
       if (!job) break
       done.push(job)
     }
@@ -84,16 +84,30 @@ async function approvals(db: Db, key: string) {
   if (!ap) return null
   await db.from('approvals').update({ processed_at: new Date().toISOString() }).eq('id', ap.id)
   const lead = ap.lead_id ? (await db.from('leads').select('*').eq('id', ap.lead_id).single()).data : null
-  if (ap.kind === 'message' && lead) {
-    if (ap.status === 'approved') {
+  const ok = ap.status === 'approved'
+  if (lead && ap.kind === 'message' && ap.agent_id === 'bia') {
+    if (ok) {
       await db.from('leads').update({ stage: 'contacted' }).eq('id', lead.id)
       await event(db, 'bia', 'done', `Mensagem para ${lead.business} aprovada. Envie pelo seu WhatsApp.`, lead.id)
     } else {
       await event(db, 'bia', 'work', `Reescrevendo a mensagem para ${lead.business} a seu pedido`, lead.id)
       await draftOutreach(db, key, lead, ap.body)
     }
+  } else if (lead && ap.kind === 'message' && ap.agent_id === 'leo') {
+    if (ok) await event(db, 'leo', 'done', `Resposta para ${lead.business} aprovada. Envie pelo WhatsApp e marque quando a reunião for confirmada.`, lead.id)
+    else { await event(db, 'leo', 'work', `Reescrevendo a resposta para ${lead.business}`, lead.id); await draftLeo(db, key, lead, ap.body) }
+  } else if (lead && ap.kind === 'price') {
+    if (ok) {
+      await db.from('leads').update({ stage: 'proposal', proposal: ap.body }).eq('id', lead.id)
+      await event(db, 'carla', 'done', `Proposta para ${lead.business} aprovada. Envie ao cliente e marque se ele fechar.`, lead.id)
+    } else { await event(db, 'carla', 'work', `Refazendo a proposta para ${lead.business}`, lead.id); await draftProposal(db, key, lead, ap.body) }
+  } else if (lead && ap.kind === 'site') {
+    if (ok) {
+      await db.from('leads').update({ stage: 'delivered' }).eq('id', lead.id)
+      await event(db, 'duda', 'done', `Site da ${lead.business} aprovado e pronto para publicar.`, lead.id)
+    } else { await event(db, 'duda', 'work', `Refazendo o site da ${lead.business}`, lead.id); await draftSite(db, key, lead, true) }
   } else {
-    await event(db, null, 'you', `${ap.status === 'approved' ? 'Aprovou' : 'Pediu ajuste em'}: ${ap.title}`)
+    await event(db, null, 'you', `${ok ? 'Aprovou' : 'Pediu ajuste em'}: ${ap.title}`)
   }
   await settle(db, ap.agent_id)
   return `aprovação ${ap.id}`
@@ -140,6 +154,90 @@ async function draftOutreach(db: Db, key: string, lead: Record<string, string | 
   await settle(db, 'bia')
 }
 
+
+// ---------- Fase 3: Léo, Carla e Duda ----------
+
+/** Já existe trabalho deste agente para o lead desde a última mudança de etapa? */
+async function alreadyDone(db: Db, agent: string, lead: { id: number; updated_at: string }) {
+  const { count } = await db.from('approvals').select('id', { count: 'exact', head: true }).eq('lead_id', lead.id).eq('agent_id', agent).gte('created_at', lead.updated_at)
+  return (count ?? 0) > 0
+}
+
+async function settings(db: Db) {
+  const { data } = await db.from('settings').select('agency_name,offer,price,delivery_days').eq('id', 1).maybeSingle()
+  return data ?? { agency_name: 'a agência', offer: 'Landing page', price: '', delivery_days: 5 }
+}
+
+/** Léo responde quem respondeu e propõe a reunião. */
+async function scheduleReply(db: Db, key: string) {
+  const { data: leads } = await db.from('leads').select('*').eq('stage', 'replied').order('updated_at').limit(10)
+  for (const lead of leads ?? []) {
+    if (await alreadyDone(db, 'leo', lead)) continue
+    await draftLeo(db, key, lead)
+    return `resposta do Léo para ${lead.business}`
+  }
+  return null
+}
+
+async function draftLeo(db: Db, key: string, lead: Record<string, any>, previous?: string) {
+  await setAgent(db, 'leo', 'working', `Respondendo ${lead.business}`)
+  await event(db, 'leo', 'work', `Respondendo ${lead.business} para marcar a reunião`, lead.id)
+  const r = await llm(key, `${PERSONAS.leo} ${BASE_RULES} Escreva só a resposta de WhatsApp, em até 4 linhas, agradecendo o retorno e propondo uma conversa rápida de 15 minutos. Pergunte qual o melhor dia e horário para o cliente; não invente datas.${await guidance(db, 'leo')}`,
+    `Negócio: ${lead.business}\nNicho: ${lead.niche ?? ''}\nO que o cliente respondeu: ${lead.last_reply || '(não informado)'}${previous ? `\n\nO dono pediu ajuste nesta versão; escreva uma diferente:\n${previous}` : ''}`)
+  await db.from('approvals').insert({ agent_id: 'leo', kind: 'message', title: `Resposta para ${lead.business}`, body: r.text.trim(), lead_id: lead.id })
+  await event(db, 'leo', 'approval', `Pediu sua aprovação: resposta para ${lead.business}`, lead.id)
+  await spend(db, 'leo', r)
+  await settle(db, 'leo')
+}
+
+/** Carla monta a proposta depois da reunião. */
+async function proposal(db: Db, key: string) {
+  const { data: leads } = await db.from('leads').select('*').eq('stage', 'meeting').order('updated_at').limit(10)
+  for (const lead of leads ?? []) {
+    if (await alreadyDone(db, 'carla', lead)) continue
+    await draftProposal(db, key, lead)
+    return `proposta da Carla para ${lead.business}`
+  }
+  return null
+}
+
+async function draftProposal(db: Db, key: string, lead: Record<string, any>, previous?: string) {
+  const cfg = await settings(db)
+  await setAgent(db, 'carla', 'working', `Montando a proposta para ${lead.business}`)
+  await event(db, 'carla', 'work', `Montando a proposta para ${lead.business}`, lead.id)
+  const price = cfg.price?.trim() ? cfg.price : '[VALOR A DEFINIR]'
+  const r = await llm(key, `${PERSONAS.carla} ${BASE_RULES} Escreva uma proposta curta para enviar por WhatsApp (até 10 linhas): o que será entregue, prazo, valor e próximo passo. Use exatamente o valor e o prazo informados; se o valor estiver como [VALOR A DEFINIR], mantenha assim.${await guidance(db, 'carla')}`,
+    `Agência: ${cfg.agency_name}\nOferta: ${cfg.offer}\nValor: ${price}\nPrazo: ${cfg.delivery_days} dias úteis\nCliente: ${lead.business} (${lead.niche ?? ''}, ${lead.city ?? ''})\nO que sabemos: ${lead.notes ?? ''}\nÚltima resposta do cliente: ${lead.last_reply ?? ''}${previous ? `\n\nO dono pediu ajuste nesta versão; faça diferente:\n${previous}` : ''}`)
+  await db.from('approvals').insert({ agent_id: 'carla', kind: 'price', title: `Proposta para ${lead.business}`, body: r.text.trim(), lead_id: lead.id })
+  await event(db, 'carla', 'approval', `Pediu sua revisão: proposta para ${lead.business}`, lead.id)
+  await spend(db, 'carla', r)
+  await settle(db, 'carla')
+}
+
+/** Duda monta o rascunho da landing page de quem fechou. */
+async function site(db: Db, key: string) {
+  const { data: leads } = await db.from('leads').select('*').eq('stage', 'sold').order('updated_at').limit(10)
+  for (const lead of leads ?? []) {
+    if (await alreadyDone(db, 'duda', lead)) continue
+    await draftSite(db, key, lead)
+    return `site da Duda para ${lead.business}`
+  }
+  return null
+}
+
+async function draftSite(db: Db, key: string, lead: Record<string, any>, redo = false) {
+  await setAgent(db, 'duda', 'working', `Montando a landing page da ${lead.business}`)
+  await event(db, 'duda', 'work', `Montando a landing page da ${lead.business}`, lead.id)
+  const r = await llm(key, `${PERSONAS.duda} Gere uma landing page completa em um único arquivo HTML, em português do Brasil, responsiva, usando Tailwind pelo CDN https://cdn.tailwindcss.com. Seções: topo com nome e chamada principal, serviços, sobre, como chegar/contato e um botão de WhatsApp. Não invente depoimentos, números, preços, endereço ou telefone: use marcadores como [TELEFONE], [ENDEREÇO], [FOTO] onde faltar informação. Responda só com o HTML, começando por <!DOCTYPE html>.${await guidance(db, 'duda')}`,
+    `Negócio: ${lead.business}\nNicho: ${lead.niche ?? ''}\nCidade: ${lead.city ?? ''}\nInstagram: ${lead.instagram ?? ''}\nTelefone: ${lead.phone ?? ''}\nNotas: ${lead.notes ?? ''}${redo ? '\nO dono pediu ajuste na versão anterior: faça um layout e textos diferentes.' : ''}`, false, 6000)
+  const start = r.text.indexOf('<!DOCTYPE') >= 0 ? r.text.indexOf('<!DOCTYPE') : r.text.indexOf('<html')
+  const html = start >= 0 ? r.text.slice(start).replace(/```\s*$/, '').trim() : r.text
+  await db.from('leads').update({ site_draft: html }).eq('id', lead.id)
+  await db.from('approvals').insert({ agent_id: 'duda', kind: 'site', title: `Landing page da ${lead.business}`, body: 'Rascunho pronto. Abra o lead na tela de leads para ver o site antes de aprovar.', lead_id: lead.id })
+  await event(db, 'duda', 'approval', `Rascunho do site da ${lead.business} pronto para sua revisão`, lead.id)
+  await spend(db, 'duda', r)
+  await settle(db, 'duda')
+}
 
 // ---------- Reuniões ----------
 
@@ -235,12 +333,12 @@ function envKey(dict: string, legacy: string): string {
 
 interface LlmResult { text: string; input: number; output: number }
 
-async function llm(key: string, instructions: string, input: string, jsonOut = false): Promise<LlmResult> {
+async function llm(key: string, instructions: string, input: string, jsonOut = false, maxTokens = 600): Promise<LlmResult> {
   const res = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, instructions, input, reasoning: { effort: 'low' }, max_output_tokens: 600,
+      model: MODEL, instructions, input, reasoning: { effort: 'low' }, max_output_tokens: maxTokens,
       ...(jsonOut ? { text: { format: { type: 'json_object' } } } : {}),
     }),
   })
