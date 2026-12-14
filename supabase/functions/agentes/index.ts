@@ -134,6 +134,9 @@ async function approvals(db: Db, key: string) {
 async function qualify(db: Db, key: string) {
   const { data: lead } = await db.from('leads').select('*').eq('stage', 'prospected').order('created_at').limit(1).maybeSingle()
   if (!lead) return null
+  // Reserva o lead para não ser analisado duas vezes por rodadas simultâneas
+  const { data: mine } = await db.from('leads').update({ owner_agent: 'rafa:analisando' }).eq('id', lead.id).eq('stage', 'prospected').or('owner_agent.is.null,owner_agent.neq.rafa:analisando').select('id')
+  if (!mine?.length) return 'lead já em análise'
   await setAgent(db, 'rafa', 'working', `Analisando ${lead.business}`)
   await event(db, 'rafa', 'work', `Analisando ${lead.business}`, lead.id)
   const r = await llm(key, `${PERSONAS.rafa} ${BASE_RULES} Responda só com JSON: {"qualificado": true|false, "motivo": "uma frase"}. Um negócio é qualificado quando não tem site próprio (ou só tem rede social) e parece ativo.${await guidance(db, 'rafa')}`,
