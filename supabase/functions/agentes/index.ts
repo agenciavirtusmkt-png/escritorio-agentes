@@ -504,8 +504,10 @@ const NAMES: Record<string, string> = { sofia: 'Sofia', rafa: 'Rafa', bia: 'Bia'
  * Quando o dono pede algo a todos ("todos confirmem"), cada participante responde, um de cada vez.
  */
 async function meeting(db: Db, key: string) {
-  const { data: m } = await db.from('meetings').select('id,kind,participants,place,pending,turn').is('ended_at', null).order('started_at', { ascending: false }).limit(1).maybeSingle()
+  const { data: m } = await db.from('meetings').select('id,kind,participants,place,pending,turn,busy_until').is('ended_at', null).order('started_at', { ascending: false }).limit(1).maybeSingle()
   if (!m) return null
+  // Uma fala por vez: enquanto alguém está falando (resposta da IA em andamento), as outras rodadas esperam
+  if (m.busy_until && Date.parse(m.busy_until) > Date.now()) return null
   const people: string[] = (m.participants?.length ? m.participants : MEETING_ORDER).filter((id: string) => MEETING_ORDER.includes(id))
   const { data: lines } = await db.from('meeting_lines').select('speaker,text').eq('meeting_id', m.id).order('created_at')
   const all = lines ?? []
@@ -540,7 +542,9 @@ async function meeting(db: Db, key: string) {
   const rest = pending.slice(1)
 
   // Reserva a vez: se outra rodada já falou, não repete a fala
-  const { data: mine } = await db.from('meetings').update({ pending: rest, turn: (m.turn ?? 0) + 1 }).eq('id', m.id).eq('turn', m.turn ?? 0).select('id')
+  const nowIso = new Date().toISOString()
+  const { data: mine } = await db.from('meetings').update({ pending: rest, turn: (m.turn ?? 0) + 1, busy_until: new Date(Date.now() + 90_000).toISOString() })
+    .eq('id', m.id).eq('turn', m.turn ?? 0).or(`busy_until.is.null,busy_until.lt.${nowIso}`).select('id')
   if (!mine?.length) return 'reunião: vez já reservada'
 
   if (last?.speaker === 'voce' || ownerSpoke) {
@@ -560,6 +564,7 @@ async function meeting(db: Db, key: string) {
   const r = await llm(key, `${PERSONAS[speaker]} ${BASE_RULES} Você está numa ${kindLabel} com o dono.${who} Fale em primeira pessoa, como numa conversa, sem listas.${await guidance(db, speaker)}`,
     `Fatos do escritório agora:\n${await officeFacts(db)}\n\nTranscrição até aqui:\n${transcript}\n\nSua tarefa: ${task}`)
   await db.from('meeting_lines').insert({ meeting_id: m.id, speaker, text: r.text })
+  await db.from('meetings').update({ busy_until: null }).eq('id', m.id)
   await spend(db, speaker, r)
   return `reunião: fala de ${speaker}`
 }
