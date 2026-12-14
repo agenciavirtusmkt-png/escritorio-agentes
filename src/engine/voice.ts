@@ -21,9 +21,24 @@ export function setVoiceEnabled(on: boolean) {
 
 let current: HTMLAudioElement | null = null
 
-/** Coloca uma fala na fila. Toca na ordem em que chegaram. */
-export function speak(agent: AgentId, text: string) {
-  if (!enabled || !text.trim()) return
+// Voz automática no chat: lembrada neste navegador. Ligada por padrão.
+let chatAuto = (() => { try { return localStorage.getItem('voz-chat-auto') !== '0' } catch { return true } })()
+
+export function setChatAuto(on: boolean) {
+  chatAuto = on
+  try { localStorage.setItem('voz-chat-auto', on ? '1' : '0') } catch { /* sem armazenamento */ }
+  if (!on) { queue.length = 0; current?.pause() }
+  bump()
+}
+
+/** Resposta nova de um agente no chat: toca sozinha se a voz automática estiver ligada. */
+export function speakChat(agent: AgentId, text: string) {
+  if (chatAuto) speak(agent, text, true)
+}
+
+/** Coloca uma fala na fila. Toca na ordem em que chegaram. manual = pedido seu (botão Ouvir). */
+export function speak(agent: AgentId, text: string, manual = false) {
+  if ((!enabled && !manual) || !text.trim()) return
   queue.push({ agent, text })
   void next()
 }
@@ -88,5 +103,5 @@ export class Recorder {
 
 export function useVoice() {
   useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f) } }, () => version)
-  return { enabled, speaking }
+  return { enabled, speaking, chatAuto }
 }

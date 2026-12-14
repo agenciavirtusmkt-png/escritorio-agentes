@@ -4,7 +4,7 @@ import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/
 import type { AgentId, AgentRuntime, Approval, EventKind, LeadRow, LeadStage, MeetingState, Settings, Spot, Status, WhatsappStatus, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
-import { speak } from './voice'
+import { speak, speakChat } from './voice'
 
 const WALK_SPEED = 48
 const ORDER: AgentId[] = AGENTS.map((a) => a.id)
@@ -75,7 +75,7 @@ export class SupabaseBackend implements AgentBackend {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, (p) => { if (p.new && 'id' in p.new) this.applyAgent(p.new as AgentRow, false); this.notify() })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, (p) => { this.onEvent(p.new as EventRow) })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'approvals' }, (p) => { this.onApproval(p.new as ApprovalRow) })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => { this.pushMessage(p.new as MessageRow); this.notify() })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => { const r = p.new as MessageRow; this.pushMessage(r); if (r.sender === 'agent' && isAgent(r.agent_id)) speakChat(r.agent_id, r.text); this.notify() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'leads' }, () => { void this.refreshFunnel() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings' }, (p) => { void this.onMeeting(p.new as MeetingRow) })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'meeting_lines' }, (p) => { this.onLine(p.new as LineRow) })

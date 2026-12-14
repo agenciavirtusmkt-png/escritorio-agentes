@@ -99,3 +99,6 @@ button, input { font-family: inherit; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 
 .listen { display: block; margin-top: 6px; padding: 4px 8px; min-height: 28px; background: transparent; color: var(--accent); border: 1px solid var(--line2); border-radius: 6px; font-size: 12px; cursor: pointer; }
+
+.chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chip-sm { padding: 4px 10px; font-size: 12px; }

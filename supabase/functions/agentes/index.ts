@@ -429,7 +429,11 @@ async function officeFacts(db: Db) {
   for (const l of leads ?? []) count[l.stage] = (count[l.stage] ?? 0) + 1
   const { count: pending } = await db.from('approvals').select('id', { count: 'exact', head: true }).eq('status', 'pending')
   const { data: recent } = await db.from('events').select('agent_id,text').order('created_at', { ascending: false }).limit(12)
+  const { data: some } = await db.from('leads').select('business,niche,city,stage,rating,reviews,website').neq('stage', 'discarded').order('updated_at', { ascending: false }).limit(15)
+  const cfg = await settings(db) as Record<string, any>
   return [
+    `Agência: ${cfg.agency_name}. Oferta: ${cfg.offer}. Preço: ${cfg.price || 'ainda não definido pelo dono'}. Prazo: ${cfg.delivery_days} dias úteis. WhatsApp automático: ${cfg.whatsapp_enabled ? 'ligado' : 'desligado (o dono envia à mão)'}.`,
+    `Leads ativos:\n${(some ?? []).map((l) => `- ${l.business} (${l.niche ?? '?'}, ${l.city ?? '?'}) etapa=${l.stage}${l.rating ? `, ${l.rating}★ ${l.reviews ?? 0} avaliações` : ''}${l.website ? ', tem site' : ', sem site'}`).join('\n') || '- nenhum'}`,
     `Leads por etapa: ${Object.entries(count).map(([k, v]) => `${k}=${v}`).join(', ') || 'nenhum lead ainda'}`,
     `Aprovações esperando o dono: ${pending ?? 0}`,
     `Últimos acontecimentos:\n${(recent ?? []).map((e) => `- ${NAMES[e.agent_id ?? 'voce'] ?? 'Dono'}: ${e.text}`).join('\n') || '- nada ainda'}`,

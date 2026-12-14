@@ -4,7 +4,7 @@ import { backend, useWorld } from '../engine/world'
 import { person } from '../render/sprites'
 import type { AgentId, EventKind } from '../types'
 import { ApprovalCard } from './ApprovalCard'
-import { speak } from '../engine/voice'
+import { setChatAuto, speak, useVoice } from '../engine/voice'
 import { PushToTalk } from './PushToTalk'
 
 export const KIND_COLOR: Record<EventKind, string> = {
@@ -84,14 +84,17 @@ export function AgentPanel({ id }: { id: AgentId }) {
       </div>
 
       <div className="chat">
-        <div className="px label" style={{ marginBottom: 0 }}>Conversa com {def.name}</div>
+        <div className="chat-head">
+          <div className="px label" style={{ marginBottom: 0 }}>Conversa com {def.name}</div>
+          {backend.mode === 'live' && <AutoVoice />}
+        </div>
         <div className="msgs" ref={msgs}>
           {chat.length === 0 && <div className="hint">Mande uma instrução. Ex.: “foca em clínicas hoje”.</div>}
           {chat.map((m, i) => (
             <div key={i} className={`msg ${m.from === 'voce' ? 'me' : 'them'}`}>
               {m.text}
               {m.from !== 'voce' && backend.mode === 'live' && (
-                <button type="button" className="listen" onClick={() => speak(id, m.text)} aria-label={`Ouvir ${def.name}`}>▶ Ouvir</button>
+                <button type="button" className="listen" onClick={() => speak(id, m.text, true)} aria-label={`Ouvir ${def.name}`}>▶ Ouvir</button>
               )}
             </div>
           ))}
@@ -104,6 +107,17 @@ export function AgentPanel({ id }: { id: AgentId }) {
         {backend.mode === 'live' && <PushToTalk label={`Segure e fale com ${def.name}`} onText={(t) => backend.sendMessage(id, t)} />}
       </div>
     </aside>
+  )
+}
+
+function AutoVoice() {
+  const v = useVoice()
+  return (
+    <button type="button" className={`chip chip-sm${v.chatAuto ? ' on' : ''}`} aria-pressed={v.chatAuto}
+      title={v.chatAuto ? 'As respostas tocam sozinhas. Clique para ouvir só quando apertar ▶ Ouvir.' : 'Clique para as respostas tocarem sozinhas.'}
+      onClick={() => setChatAuto(!v.chatAuto)}>
+      {v.chatAuto ? '🔊 Voz automática' : '🔈 Voz só ao clicar'}
+    </button>
   )
 }
 
