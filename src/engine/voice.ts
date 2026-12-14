@@ -35,8 +35,8 @@ async function next() {
   playing = true
   try {
     const { data, error } = await supabase.functions.invoke('voz', { body: { agent: item.agent, text: item.text } })
-    if (error || !(data instanceof Blob)) throw error ?? new Error('sem áudio')
-    const url = URL.createObjectURL(data)
+    if (error || !(data instanceof Blob) || data.size === 0) throw error ?? new Error('sem áudio')
+    const url = URL.createObjectURL(new Blob([data], { type: 'audio/mpeg' }))
     current = new Audio(url)
     speaking = item.agent; bump()
     await new Promise<void>((resolve) => {

@@ -65,7 +65,7 @@ Deno.serve(async (req) => {
     const { data } = await db.from('agents').select('cost_usd').eq('id', agent).maybeSingle()
     if (data) await db.from('agents').update({ cost_usd: Number(data.cost_usd) + input.length * TTS_COST_PER_CHAR }).eq('id', agent)
 
-    return new Response(res.body, { headers: { ...CORS, 'Content-Type': 'audio/mpeg' } })
+    return new Response(res.body, { headers: { ...CORS, 'Content-Type': 'application/octet-stream' } })
   } catch (e) {
     return json({ error: String((e as Error).message ?? e).slice(0, 200) }, 500)
   }

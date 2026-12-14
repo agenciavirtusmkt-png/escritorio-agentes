@@ -77,7 +77,7 @@ async function instructions(db: Db, key: string) {
   await setAgent(db, task.agent_id, 'working', 'Lendo sua mensagem')
   const { data: history } = await db.from('messages').select('sender,text').eq('agent_id', task.agent_id).order('created_at', { ascending: false }).limit(10)
   const chat = (history ?? []).reverse().map((m) => `${m.sender === 'voce' ? 'Dono' : 'Você'}: ${m.text}`).join('\n')
-  const r = await llm(key, `${PERSONAS[task.agent_id]} ${BASE_RULES} Responda ao dono em até 3 frases, confirmando o que vai fazer.${await guidance(db, task.agent_id)}`, `Conversa recente:\n${chat}\n\nResponda à última mensagem do dono.`)
+  const r = await llm(key, `${PERSONAS[task.agent_id]} ${BASE_RULES} Responda ao dono em até 3 frases, confirmando o que vai fazer.${await guidance(db, task.agent_id)}`, `Fatos do escritório agora (use só isto para falar do andamento):\n${await officeFacts(db)}\n\nConversa recente:\n${chat}\n\nResponda à última mensagem do dono.`)
   await db.from('messages').insert({ agent_id: task.agent_id, sender: 'agent', text: r.text })
   await db.from('tasks').update({ status: 'done', finished_at: new Date().toISOString(), output: { reply: r.text } }).eq('id', task.id)
   await spend(db, task.agent_id, r)
@@ -202,7 +202,7 @@ async function prospectSearch(db: Db) {
     const phone = digits(p.internationalPhoneNumber ?? p.nationalPhoneNumber ?? '')
     const row = {
       business: p.displayName?.text ?? 'Sem nome', niche, city, place_id: p.id,
-      phone: phone || null, website: p.websiteUri ?? null, address: p.formattedAddress ?? null,
+      phone: phone || null, website: realSite(p.websiteUri), instagram: /instagram\.com/i.test(p.websiteUri ?? '') ? p.websiteUri : null, address: p.formattedAddress ?? null,
       maps_url: p.googleMapsUri ?? null, rating: p.rating ?? null, reviews: p.userRatingCount ?? null,
     }
     const ins = await db.from('leads').insert(row)
@@ -213,6 +213,12 @@ async function prospectSearch(db: Db) {
   await event(db, 'rafa', 'done', `Encontrei ${added} ${added === 1 ? 'empresa nova' : 'empresas novas'} de ${niche} em ${city}${skipped ? ` (${skipped} repetidas ou fechadas)` : ''}. Vou analisar uma por uma.`)
   await settle(db, 'rafa')
   return `busca: ${added} leads`
+}
+
+/** Link de rede social, agregador ou WhatsApp não conta como site próprio. */
+function realSite(u?: string | null) {
+  if (!u) return null
+  return /(instagram\.com|facebook\.com|fb\.com|linktr\.ee|linkin\.bio|beacons\.ai|bio\.link|wa\.me|whatsapp\.com|doctoralia|g\.page|business\.site|tiktok\.com)/i.test(u) ? null : u
 }
 
 function digits(s: string) {
@@ -455,7 +461,7 @@ async function llm(key: string, instructions: string, input: string, jsonOut = f
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: MODEL, instructions, input, reasoning: { effort: 'low' }, max_output_tokens: maxTokens,
+      model: MODEL, instructions, input: jsonOut ? `${input}\n\nResponda em formato JSON.` : input, reasoning: { effort: 'low' }, max_output_tokens: maxTokens,
       ...(jsonOut ? { text: { format: { type: 'json_object' } } } : {}),
     }),
   })
