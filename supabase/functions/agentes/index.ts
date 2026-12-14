@@ -75,7 +75,8 @@ Deno.serve(async (req) => {
 async function instructions(db: Db, key: string) {
   const { data: task } = await db.from('tasks').select('id,agent_id,input').eq('kind', 'instruction').eq('status', 'queued').order('created_at').limit(1).maybeSingle()
   if (!task) return null
-  await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id)
+  const { data: mine } = await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id).eq('status', 'queued').select('id')
+  if (!mine?.length) return 'tarefa já em andamento'
   await setAgent(db, task.agent_id, 'working', 'Lendo sua mensagem')
   const { data: history } = await db.from('messages').select('sender,text').eq('agent_id', task.agent_id).order('created_at', { ascending: false }).limit(10)
   const chat = (history ?? []).reverse().map((m) => `${m.sender === 'voce' ? 'Dono' : 'Você'}: ${m.text}`).join('\n')
@@ -94,7 +95,9 @@ async function instructions(db: Db, key: string) {
 async function approvals(db: Db, key: string) {
   const { data: ap } = await db.from('approvals').select('id,agent_id,kind,title,body,status,lead_id').neq('status', 'pending').is('processed_at', null).order('resolved_at').limit(1).maybeSingle()
   if (!ap) return null
-  await db.from('approvals').update({ processed_at: new Date().toISOString() }).eq('id', ap.id)
+  // Reserva a aprovação: se outra rodada pegou primeiro, não faz nada (evita envio em dobro).
+  const { data: claimed } = await db.from('approvals').update({ processed_at: new Date().toISOString() }).eq('id', ap.id).is('processed_at', null).select('id')
+  if (!claimed?.length) return 'aprovação já em andamento'
   const lead = ap.lead_id ? (await db.from('leads').select('*').eq('id', ap.lead_id).single()).data : null
   const ok = ap.status === 'approved'
   if (lead && ap.kind === 'message' && ap.agent_id === 'bia') {
@@ -174,7 +177,8 @@ async function draftOutreach(db: Db, key: string, lead: Record<string, string | 
 async function prospectSearch(db: Db) {
   const { data: task } = await db.from('tasks').select('id,input').eq('kind', 'prospect').eq('status', 'queued').order('created_at').limit(1).maybeSingle()
   if (!task) return null
-  await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id)
+  const { data: mine } = await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id).eq('status', 'queued').select('id')
+  if (!mine?.length) return 'tarefa já em andamento'
   const niche = String(task.input?.niche ?? '').trim()
   const city = String(task.input?.city ?? '').trim()
   const limit = Math.min(20, Math.max(1, Number(task.input?.limit) || 10))
@@ -366,6 +370,8 @@ async function pendingSends(db: Db) {
   if (!cfg.whatsapp_enabled || (!uazapi() && !metrix())) return null
   const { data: ap } = await db.from('approvals').select('id,agent_id,kind,body,lead_id').eq('status', 'approved').is('sent_at', null).like('send_error', `${WAITING}%`).order('resolved_at').limit(1).maybeSingle()
   if (!ap || !ap.lead_id) return null
+  const { data: mine } = await db.from('approvals').update({ send_error: 'enviando' }).eq('id', ap.id).like('send_error', `${WAITING}%`).select('id')
+  if (!mine?.length) return 'envio já em andamento'
   const { data: lead } = await db.from('leads').select('*').eq('id', ap.lead_id).single()
   if (!lead) { await db.from('approvals').update({ send_error: 'lead removido' }).eq('id', ap.id); return 'pendente sem lead' }
   const label = ap.kind === 'price' ? `Proposta para ${lead.business}` : ap.agent_id === 'leo' ? `Resposta para ${lead.business}` : `Mensagem para ${lead.business}`
