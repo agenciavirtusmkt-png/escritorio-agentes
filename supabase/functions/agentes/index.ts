@@ -55,6 +55,8 @@ Deno.serve(async (req) => {
 
   const done: string[] = []
   try {
+    const synced = await syncMetrix(db).catch(async (e) => { await event(db, 'sofia', 'error', String((e as Error).message ?? e).slice(0, 200)); return null })
+    if (synced) done.push(synced)
     for (let i = 0; i < MAX_JOBS; i++) {
       const job = (await prospectSearch(db)) || (await meeting(db, openaiKey)) || (await closeMeeting(db, openaiKey)) || (await instructions(db, openaiKey)) || (await approvals(db, openaiKey)) || (await qualify(db, openaiKey)) || (await outreach(db, openaiKey)) || (await scheduleReply(db, openaiKey)) || (await proposal(db, openaiKey)) || (await site(db, openaiKey))
       if (!job) break
@@ -252,6 +254,65 @@ async function actOn(db: Db, key: string, text: string, by: string) {
   await event(db, 'rafa', 'handoff', `Vou buscar ${limit} de ${a.nicho.trim()} em ${a.cidade.trim()}, como você pediu.`)
 }
 
+// ---------- Metrix CRM ----------
+
+function metrix() {
+  const base = (Deno.env.get('METRIX_URL') ?? '').replace(/\/+$/, '')
+  const token = Deno.env.get('METRIX_TOKEN') ?? ''
+  return base && token ? { base, token } : null
+}
+
+const METRIX_PIPELINE = 'Prospecção Agentes'
+const METRIX_STAGE: Record<string, string> = {
+  qualified: 'Qualificado', contacted: 'Abordado', replied: 'Respondeu', meeting: 'Reunião marcada',
+  proposal: 'Proposta enviada', sold: 'Fechou', delivered: 'Fechou', lost: 'Perdeu',
+}
+let metrixStages: Record<string, string> | null = null
+
+async function metrixStageIds(mx: { base: string; token: string }) {
+  if (metrixStages) return metrixStages
+  const res = await fetch(`${mx.base}/api/public/v1/stages?resource=stages`, { headers: { Authorization: `Bearer ${mx.token}` } })
+  const out = await res.json().catch(() => ({}))
+  const pipes = (out?.data ?? out ?? []) as { nome: string; etapas: { id: string; nome: string }[] }[]
+  const pipe = Array.isArray(pipes) ? pipes.find((p) => p.nome === METRIX_PIPELINE) : null
+  if (!pipe) throw new Error(`Metrix: pipeline "${METRIX_PIPELINE}" não encontrado (${res.status})`)
+  metrixStages = Object.fromEntries(pipe.etapas.map((e) => [e.nome, e.id]))
+  return metrixStages
+}
+
+/** Leva para o Metrix os leads com telefone cuja etapa mudou: cria o card ou move de etapa. */
+async function syncMetrix(db: Db) {
+  const mx = metrix()
+  if (!mx) return null
+  const { data: leads } = await db.from('leads').select('*').not('phone', 'is', null).in('stage', Object.keys(METRIX_STAGE)).order('updated_at').limit(60)
+  // A sincronia fica numa tabela separada para não mexer no updated_at do lead (que guia o trabalho dos agentes).
+  const { data: synced } = await db.from('metrix_sync').select('lead_id,stage').in('lead_id', (leads ?? []).map((l) => l.id))
+  const seen = new Map((synced ?? []).map((r) => [r.lead_id, r.stage]))
+  const todo = (leads ?? []).filter((l) => seen.get(l.id) !== METRIX_STAGE[l.stage]).slice(0, 8)
+  if (!todo.length) return null
+  const ids = await metrixStageIds(mx)
+  let ok = 0
+  for (const lead of todo) {
+    const target = METRIX_STAGE[lead.stage]
+    const extras: Record<string, string> = {}
+    if (lead.niche) extras['Nicho'] = lead.niche
+    if (lead.city) extras['Cidade'] = lead.city
+    if (lead.rating) extras['Google'] = `${lead.rating}★ (${lead.reviews ?? 0} avaliações)`
+    if (lead.maps_url) extras['Google Maps'] = lead.maps_url
+    if (lead.address) extras['Endereço'] = lead.address
+    if (lead.instagram) extras['Instagram'] = lead.instagram
+    const res = await fetch(`${mx.base}/api/public/v1/cards?resource=cards`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mx.token}` },
+      body: JSON.stringify({ numero: lead.phone, nome: lead.business, empresa: lead.business, stage_id: ids[target], origem: 'agentes', observacao: lead.notes ?? undefined, campos_extras: extras }),
+    })
+    const out = await res.json().catch(() => ({}))
+    if (!res.ok) { await event(db, 'sofia', 'error', `Não consegui levar ${lead.business} para o Metrix: ${out?.error ?? res.status}`, lead.id); continue }
+    await db.from('metrix_sync').upsert({ lead_id: lead.id, stage: target, card_id: out?.card_id ?? null, synced_at: new Date().toISOString() })
+    ok++
+  }
+  return ok ? `metrix: ${ok} cards` : null
+}
+
 // ---------- WhatsApp (uazapi) ----------
 
 function uazapi() {
@@ -264,24 +325,33 @@ function uazapi() {
 async function deliver(db: Db, agent: string, ap: { id: number; body: string }, lead: Record<string, any>, label: string, after = '') {
   const cfg = await settings(db) as Record<string, any>
   const api = uazapi()
+  const mx = metrix()
   const manual = async (why: string) => { await event(db, agent, 'done', `${label} aprovada. ${why} Envie pelo seu WhatsApp. ${after}`.trim(), lead.id) }
-  if (!cfg.whatsapp_enabled || !api) return manual('O envio automático está desligado.')
+  if (!cfg.whatsapp_enabled || (!api && !mx)) return manual('O envio automático está desligado.')
   if (!lead.phone) return manual('O lead não tem telefone.')
   const since = new Date(); since.setHours(0, 0, 0, 0)
   const { count } = await db.from('wa_messages').select('id', { count: 'exact', head: true }).eq('direction', 'out').gte('created_at', since.toISOString())
   if ((count ?? 0) >= (cfg.daily_send_limit ?? 15)) return manual(`O limite de ${cfg.daily_send_limit} envios por dia foi atingido.`)
-  const res = await fetch(`${api.base}/send/text`, { method: 'POST', headers: { 'Content-Type': 'application/json', token: api.token }, body: JSON.stringify({ number: lead.phone, text: ap.body }) })
+  // Com o Metrix ligado, a mensagem sai pelo número conectado lá e aparece no chat do card.
+  const res = mx
+    ? await fetch(`${mx.base}/api/public/v1/messages?resource=messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mx.token}` }, body: JSON.stringify({ numero: lead.phone, texto: ap.body }) })
+    : await fetch(`${api!.base}/send/text`, { method: 'POST', headers: { 'Content-Type': 'application/json', token: api!.token }, body: JSON.stringify({ number: lead.phone, text: ap.body }) })
   const out = await res.json().catch(() => ({}))
   if (!res.ok) {
     await db.from('approvals').update({ send_error: String(out?.error ?? out?.message ?? res.status).slice(0, 300) }).eq('id', ap.id)
     return manual('O WhatsApp recusou o envio.')
   }
   await db.from('approvals').update({ sent_at: new Date().toISOString() }).eq('id', ap.id)
-  await db.from('wa_messages').insert({ lead_id: lead.id, direction: 'out', text: ap.body, wa_id: String(out?.messageid ?? out?.id ?? '') || null })
-  await event(db, agent, 'done', `${label} enviada pelo WhatsApp. ${after}`.trim(), lead.id)
+  await db.from('wa_messages').insert({ lead_id: lead.id, direction: 'out', text: ap.body, wa_id: String(out?.mensagem_id ?? out?.messageid ?? out?.id ?? '') || null })
+  await event(db, agent, 'done', `${label} enviada pelo WhatsApp${mx ? ' (Metrix)' : ''}. ${after}`.trim(), lead.id)
 }
 
 async function whatsappStatus() {
+  const mx = metrix()
+  if (mx) {
+    const res = await fetch(`${mx.base}/api/public/v1/stages?resource=stages`, { headers: { Authorization: `Bearer ${mx.token}` } }).catch(() => null)
+    return { configured: true, ok: !!res?.ok, status: res?.ok ? 'conectado ao Metrix' : `Metrix respondeu ${res?.status ?? 'sem resposta'}`, name: 'Metrix CRM' }
+  }
   const api = uazapi()
   if (!api) return { configured: false }
   const res = await fetch(`${api.base}/instance/status`, { headers: { token: api.token } })
@@ -292,6 +362,8 @@ async function whatsappStatus() {
 
 /** Aponta o webhook da instância para a função "whatsapp" deste projeto. */
 async function whatsappConnect(projectUrl: string) {
+  // Com o Metrix, as respostas já chegam pelo webhook configurado no Metrix.
+  if (metrix()) return { ok: true, detail: 'As respostas chegam pelo Metrix.' }
   const api = uazapi()
   const secret = Deno.env.get('WEBHOOK_SECRET')
   if (!api || !secret) return { ok: false, error: 'missing_config' }
