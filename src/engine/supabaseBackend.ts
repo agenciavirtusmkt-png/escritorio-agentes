@@ -4,6 +4,7 @@ import { LOUNGE_SPOTS, MEETING_SEATS, RECEPTION_SPOTS, planPath } from '../data/
 import type { AgentId, AgentRuntime, Approval, EventKind, MeetingState, Spot, Status, WorldState } from '../types'
 import type { AgentBackend } from './backend'
 import { supabase } from './supabaseClient'
+import { speak } from './voice'
 
 const WALK_SPEED = 48
 const ORDER: AgentId[] = AGENTS.map((a) => a.id)
@@ -227,7 +228,7 @@ export class SupabaseBackend implements AgentBackend {
     this.s.meeting.lines.push({ who, text: r.text })
     this.s.meeting.speaking = who === 'voce' ? null : who
     this.notify()
-    if (who !== 'voce') this.kick()
+    if (who !== 'voce') { speak(who, r.text); this.kick() }
   }
 
   private async loadMeeting(m: MeetingRow) {

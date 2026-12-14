@@ -97,3 +97,5 @@ button, input { font-family: inherit; }
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .login { width: min(400px, 100%); display: flex; flex-direction: column; gap: 14px; padding: 28px; background: var(--panel); border: 2px solid var(--line); border-radius: 12px; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+
+.listen { display: block; margin-top: 6px; padding: 4px 8px; min-height: 28px; background: transparent; color: var(--accent); border: 1px solid var(--line2); border-radius: 6px; font-size: 12px; cursor: pointer; }

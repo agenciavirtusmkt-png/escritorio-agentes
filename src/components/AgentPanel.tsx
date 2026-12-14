@@ -4,6 +4,8 @@ import { backend, useWorld } from '../engine/world'
 import { person } from '../render/sprites'
 import type { AgentId, EventKind } from '../types'
 import { ApprovalCard } from './ApprovalCard'
+import { speak } from '../engine/voice'
+import { PushToTalk } from './PushToTalk'
 
 export const KIND_COLOR: Record<EventKind, string> = {
   work: '#3ddc84', done: '#3ddc84', handoff: '#7cc4ff', approval: '#ffb020', idle: '#9aa6bd', you: '#ffb020', meeting: '#7cc4ff',
@@ -84,13 +86,21 @@ export function AgentPanel({ id }: { id: AgentId }) {
         <div className="px label" style={{ marginBottom: 0 }}>Conversa com {def.name}</div>
         <div className="msgs" ref={msgs}>
           {chat.length === 0 && <div className="hint">Mande uma instrução. Ex.: “foca em clínicas hoje”.</div>}
-          {chat.map((m, i) => <div key={i} className={`msg ${m.from === 'voce' ? 'me' : 'them'}`}>{m.text}</div>)}
+          {chat.map((m, i) => (
+            <div key={i} className={`msg ${m.from === 'voce' ? 'me' : 'them'}`}>
+              {m.text}
+              {m.from !== 'voce' && backend.mode === 'live' && (
+                <button type="button" className="listen" onClick={() => speak(id, m.text)} aria-label={`Ouvir ${def.name}`}>▶ Ouvir</button>
+              )}
+            </div>
+          ))}
         </div>
         <form className="row" onSubmit={(e) => { e.preventDefault(); send() }}>
           <label htmlFor="msg" className="sr">Mensagem para {def.name}</label>
           <input id="msg" className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Mandar instrução para ${def.name}…`} />
           <button type="submit" className="btn btn-blue" disabled={!text.trim()}>Enviar</button>
         </form>
+        {backend.mode === 'live' && <PushToTalk label={`Segure e fale com ${def.name}`} onText={(t) => backend.sendMessage(id, t)} />}
       </div>
     </aside>
   )

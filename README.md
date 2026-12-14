@@ -3,7 +3,9 @@
 Um escritório virtual em pixel art onde cada setor tem agentes de IA com nome e personagem.
 Você acompanha em tempo real o que cada um faz, aprova mensagens e propostas, conversa com eles e chama reuniões.
 
-**Status: Fase 2 em andamento.** Login e dados reais do Supabase em tempo real já funcionam. A IA dos agentes é o próximo passo. Sem login, dá para ver a demonstração com agentes simulados.
+**Status:** login, dados reais em tempo real, IA dos agentes (OpenAI gpt-6-luna), reuniões com IA e voz (falar e ouvir) funcionando. Sem login, dá para ver a demonstração com agentes simulados.
+
+Funções no Supabase (`supabase/functions/`): `agentes` (rodadas de trabalho e reuniões) e `voz` (fala dos agentes e transcrição). Segredo necessário: `OPENAI_API_KEY`.
 
 ## Como rodar
 

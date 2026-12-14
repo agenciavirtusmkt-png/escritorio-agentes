@@ -3,6 +3,8 @@ import { AGENT_BY_ID } from '../data/agents'
 import { backend, getFrame, useWorld, useWorldFrame } from '../engine/world'
 import { MEETING_H, MEETING_W, SEATS, YOUR_SEAT, drawMeeting } from '../render/meeting'
 import type { AgentId } from '../types'
+import { setVoiceEnabled, useVoice } from '../engine/voice'
+import { PushToTalk } from './PushToTalk'
 
 const px = (x: number) => `${(x / MEETING_W) * 100}%`
 const py = (y: number) => `${(y / MEETING_H) * 100}%`
@@ -12,7 +14,8 @@ function Scene() {
   const ref = useRef<HTMLCanvasElement>(null)
   const m = w.meeting
   const present = new Set<AgentId>(SEATS.map((s) => s[0]).filter((id) => w.agents[id].path.length === 0 && w.agents[id].status === 'meeting'))
-  const speaking = m?.speaking ?? null
+  const voice = useVoice()
+  const speaking = backend.mode === 'live' ? (voice.speaking ?? m?.speaking ?? null) : (m?.speaking ?? null)
   const lastLine = m?.lines.filter((l) => l.who === speaking).slice(-1)[0]?.text
   const f = getFrame()
   useEffect(() => {
@@ -56,11 +59,14 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         <div className="row" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <h2 className="px" style={{ margin: 0, fontSize: 12 }}>Sala de reunião</h2>
           <div className="chips">{(['daily', 'weekly', 'livre'] as const).map((k) => <span key={k} className={`chip${m.kind === k ? ' on' : ''}`}>{k === 'daily' ? 'Daily' : k === 'weekly' ? 'Weekly' : 'Reunião livre'}</span>)}</div>
+          {backend.mode === 'live' && <VoiceToggle />}
           <span className="hint" style={{ marginLeft: 'auto' }}>Duração {String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>
         </div>
         <Scene />
         <form className="row box" style={{ flexWrap: 'wrap', alignItems: 'center' }} onSubmit={(e) => { e.preventDefault(); backend.sayInMeeting(text); setText('') }}>
-          <button type="button" className="btn btn-green" disabled title="Voz entra na fase 4">Segure para falar (fase 4)</button>
+          {backend.mode === 'live'
+            ? <PushToTalk onText={(t) => backend.sayInMeeting(t)} />
+            : <button type="button" className="btn btn-green" disabled title="Disponível no modo ao vivo">Segure para falar (ao vivo)</button>}
           <label htmlFor="fala" className="sr">Escrever para a reunião</label>
           <input id="fala" className="input" style={{ flex: '1 1 240px' }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Escreva para todos…" />
           <button type="submit" className="btn btn-blue" disabled={!text.trim()}>Enviar</button>
@@ -83,5 +89,14 @@ export function MeetingRoom({ onLeave }: { onLeave: () => void }) {
         </div>
       </aside>
     </div>
+  )
+}
+
+function VoiceToggle() {
+  const v = useVoice()
+  return (
+    <button type="button" className={`chip${v.enabled ? ' on' : ''}`} aria-pressed={v.enabled} onClick={() => setVoiceEnabled(!v.enabled)}>
+      {v.enabled ? 'Voz ligada' : 'Voz desligada'}
+    </button>
   )
 }
