@@ -76,7 +76,7 @@ async function instructions(db: Db, key: string) {
   const { data: task } = await db.from('tasks').select('id,agent_id,input').eq('kind', 'instruction').eq('status', 'queued').order('created_at').limit(1).maybeSingle()
   if (!task) return null
   const { data: mine } = await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id).eq('status', 'queued').select('id')
-  if (!mine?.length) return 'tarefa já em andamento'
+  if (!mine?.length) return null
   await setAgent(db, task.agent_id, 'working', 'Lendo sua mensagem')
   const { data: history } = await db.from('messages').select('sender,text').eq('agent_id', task.agent_id).order('created_at', { ascending: false }).limit(10)
   const chat = (history ?? []).reverse().map((m) => `${m.sender === 'voce' ? 'Dono' : 'Você'}: ${m.text}`).join('\n')
@@ -97,7 +97,7 @@ async function approvals(db: Db, key: string) {
   if (!ap) return null
   // Reserva a aprovação: se outra rodada pegou primeiro, não faz nada (evita envio em dobro).
   const { data: claimed } = await db.from('approvals').update({ processed_at: new Date().toISOString() }).eq('id', ap.id).is('processed_at', null).select('id')
-  if (!claimed?.length) return 'aprovação já em andamento'
+  if (!claimed?.length) return null
   const lead = ap.lead_id ? (await db.from('leads').select('*').eq('id', ap.lead_id).single()).data : null
   const ok = ap.status === 'approved'
   if (lead && ap.kind === 'message' && ap.agent_id === 'bia') {
@@ -132,11 +132,11 @@ async function approvals(db: Db, key: string) {
 
 /** Rafa avalia um lead novo e decide se vale abordar. */
 async function qualify(db: Db, key: string) {
-  const { data: lead } = await db.from('leads').select('*').eq('stage', 'prospected').order('created_at').limit(1).maybeSingle()
+  const { data: list } = await db.from('leads').select('*').eq('stage', 'prospected').order('created_at').limit(10)
+  // Reserva o lead (por 10 minutos) para não ser analisado duas vezes por rodadas simultâneas; se já está reservado, passa para o próximo
+  let lead: Record<string, any> | null = null
+  for (const l of list ?? []) { if (await due(db, `analise-${l.id}`, 10)) { lead = l; break } }
   if (!lead) return null
-  // Reserva o lead para não ser analisado duas vezes por rodadas simultâneas
-  const { data: mine } = await db.from('leads').update({ owner_agent: 'rafa:analisando' }).eq('id', lead.id).eq('stage', 'prospected').or('owner_agent.is.null,owner_agent.neq.rafa:analisando').select('id')
-  if (!mine?.length) return 'lead já em análise'
   await setAgent(db, 'rafa', 'working', `Analisando ${lead.business}`)
   await event(db, 'rafa', 'work', `Analisando ${lead.business}`, lead.id)
   const r = await llm(key, `${PERSONAS.rafa} ${BASE_RULES} Responda só com JSON: {"qualificado": true|false, "motivo": "uma frase"}. Um negócio é qualificado quando não tem site próprio (ou só tem rede social) e parece ativo.${await guidance(db, 'rafa')}`,
@@ -191,7 +191,7 @@ async function prospectSearch(db: Db) {
   const { data: task } = await db.from('tasks').select('id,input').eq('kind', 'prospect').eq('status', 'queued').order('created_at').limit(1).maybeSingle()
   if (!task) return null
   const { data: mine } = await db.from('tasks').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', task.id).eq('status', 'queued').select('id')
-  if (!mine?.length) return 'tarefa já em andamento'
+  if (!mine?.length) return null
   const niche = String(task.input?.niche ?? '').trim()
   const city = String(task.input?.city ?? '').trim()
   const limit = Math.min(20, Math.max(1, Number(task.input?.limit) || 10))
@@ -547,7 +547,7 @@ async function pendingSends(db: Db) {
   const { data: ap } = await db.from('approvals').select('id,agent_id,kind,title,body,lead_id').eq('status', 'approved').is('sent_at', null).like('send_error', `${WAITING}%`).order('resolved_at').limit(1).maybeSingle()
   if (!ap || !ap.lead_id) return null
   const { data: mine } = await db.from('approvals').update({ send_error: 'enviando' }).eq('id', ap.id).like('send_error', `${WAITING}%`).select('id')
-  if (!mine?.length) return 'envio já em andamento'
+  if (!mine?.length) return null
   const { data: lead } = await db.from('leads').select('*').eq('id', ap.lead_id).single()
   if (!lead) { await db.from('approvals').update({ send_error: 'lead removido' }).eq('id', ap.id); return 'pendente sem lead' }
   const label = ap.kind === 'price' ? `Proposta para ${lead.business}` : ap.agent_id === 'leo' ? `Resposta para ${lead.business}` : `Mensagem para ${lead.business}`
@@ -731,7 +731,7 @@ async function meeting(db: Db, key: string) {
   const nowIso = new Date().toISOString()
   const { data: mine } = await db.from('meetings').update({ pending: rest, turn: (m.turn ?? 0) + 1, busy_until: new Date(Date.now() + 90_000).toISOString() })
     .eq('id', m.id).eq('turn', m.turn ?? 0).or(`busy_until.is.null,busy_until.lt.${nowIso}`).select('id')
-  if (!mine?.length) return 'reunião: vez já reservada'
+  if (!mine?.length) return null
 
   if (last?.speaker === 'voce' || ownerSpoke) {
     const many = pending.length > 1 || all.slice(-6).some((l) => l.speaker !== 'voce' && l.speaker !== speaker)
