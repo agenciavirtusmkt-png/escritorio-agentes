@@ -39,6 +39,17 @@ Deno.serve(async (req) => {
   }
 
   await db.from('wa_messages').insert({ lead_id: lead.id, direction: 'in', text: text.slice(0, 4000), wa_id: String(d.id ?? '') || null })
+
+  // Resposta automática do WhatsApp Business do lead (menu, "obrigado pelo contato"): chega segundos depois da nossa
+  // mensagem. Fica registrada, mas não conta como resposta de verdade; o Léo espera a pessoa responder.
+  const { data: lastOut } = await db.from('wa_messages').select('created_at').eq('lead_id', lead.id).eq('direction', 'out').order('created_at', { ascending: false }).limit(1).maybeSingle()
+  const fast = lastOut && Date.now() - Date.parse(lastOut.created_at) < 120_000
+  const looksAuto = /(mensagem autom|resposta autom|hor[áa]rio de atendimento|digite|selecione|escolha uma op|menu|agenda\b|agradecemos (o|seu) contato|obrigad[oa] (pelo|por entrar em) contato|em breve (retornaremos|responderemos))/i.test(text) || /^\s*\*/.test(text)
+  if (fast && looksAuto) {
+    await db.from('events').insert({ agent_id: 'leo', kind: 'done', text: `${lead.business} mandou uma resposta automática. Vou esperar a pessoa responder.`, lead_id: lead.id })
+    return new Response('auto-reply')
+  }
+
   const update: Record<string, unknown> = { last_reply: text.slice(0, 1000) }
   if (lead.stage === 'contacted') update.stage = 'replied'
   await db.from('leads').update(update).eq('id', lead.id)
